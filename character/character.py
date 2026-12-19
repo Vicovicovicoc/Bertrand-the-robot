@@ -1,0 +1,431 @@
+import random
+
+from PySide6.QtCore import QRect, QTimer, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtWidgets import QWidget
+
+from character.animations import AnimationState
+from character.appearance import Appearance
+from character.expressions import Expression
+
+
+class CharacterWidget(QWidget):
+    """Render a reusable pixel-art character independently from chat or AI."""
+
+    GRID_SIZE = 32
+
+    def __init__(
+        self,
+        appearance: Appearance | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(120, 120)
+        self.appearance = appearance or Appearance()
+        self.animation = AnimationState()
+        self._blink = False
+        self._gaze = 0
+        self._bob = 0
+        self._bob_step = 0
+        self._sleep_phase = 0
+        self._antenna_sway = 0
+        self._idle_gesture: str | None = None
+        self._gesture_ticks = 0
+        self._brightness = 1.0
+        self._speed = 1.0
+        self._size_scale = 1.0
+
+        self._blink_timer = QTimer(self)
+        self._blink_timer.setSingleShot(True)
+        self._blink_timer.timeout.connect(self._start_blink)
+        self._schedule_blink()
+
+        self._animation_timer = QTimer(self)
+        self._animation_timer.timeout.connect(self._animate_idle)
+        self._set_animation_interval()
+        self._animation_timer.start()
+
+        self._gesture_timer = QTimer(self)
+        self._gesture_timer.setSingleShot(True)
+        self._gesture_timer.timeout.connect(self._begin_random_idle_gesture)
+        self._schedule_idle_gesture()
+
+    @property
+    def is_sleeping(self) -> bool:
+        return self.animation.sleeping
+
+    def set_appearance(self, appearance: Appearance) -> None:
+        appearance.validate()
+        self.appearance = appearance
+        self.update()
+
+    def set_brightness(self, brightness: float) -> None:
+        self._brightness = min(1.4, max(0.3, brightness))
+        self.update()
+
+    def set_character_scale(self, scale: float) -> None:
+        self._size_scale = min(1.4, max(0.7, scale))
+        self.update()
+
+    def set_animation_speed(self, speed: float) -> None:
+        self._speed = min(2.0, max(0.5, speed))
+        self._set_animation_interval()
+        self._schedule_blink()
+
+    def set_expression(self, expression: Expression) -> None:
+        self.animation.set_expression(expression)
+        if self.animation.expression == Expression.REST and not self.is_sleeping:
+            self._schedule_idle_gesture()
+        else:
+            self._gesture_timer.stop()
+            self._idle_gesture = None
+            self._gesture_ticks = 0
+        self.update()
+
+    def sleep(self) -> None:
+        self.animation.sleep()
+        self._blink_timer.stop()
+        self._gesture_timer.stop()
+        self._idle_gesture = None
+        self._gesture_ticks = 0
+        self._blink = False
+        self.update()
+
+    def wake(self) -> None:
+        self.animation.wake()
+        self._schedule_blink()
+        self.update()
+        QTimer.singleShot(1300, self._finish_waking)
+
+    def trigger_blink(self) -> None:
+        if not self.is_sleeping and not self._blink:
+            self._blink_timer.stop()
+            self._start_blink()
+
+    def render_sprite(self, brightness: bool = False) -> QImage:
+        sprite = QImage(
+            self.GRID_SIZE,
+            self.GRID_SIZE,
+            QImage.Format.Format_ARGB32,
+        )
+        sprite.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(sprite)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        self._draw_robot(painter, brightness)
+        self._draw_pixel_overrides(painter, self.appearance, brightness)
+        painter.end()
+        return sprite
+
+    def sprite_geometry(self) -> QRect:
+        base_scale = max(1, min(self.width() // 36, self.height() // 40))
+        scale = max(1, int(base_scale * self._size_scale))
+        side = self.GRID_SIZE * scale
+        x = (self.width() - side) // 2
+        y = (self.height() - side) // 2 + self._bob
+        return QRect(x, y, side, side)
+
+    def paintEvent(self, event) -> None:
+        del event
+        target = self.sprite_geometry()
+        scaled = self.render_sprite(brightness=True).scaled(
+            target.width(),
+            target.height(),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.FastTransformation,
+        )
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.drawImage(target, scaled)
+        painter.end()
+
+    def _draw_robot(self, painter: QPainter, apply_brightness: bool) -> None:
+        appearance = self.appearance
+
+        def block(x: int, y: int, width: int, height: int, color: str) -> None:
+            painter.fillRect(
+                x,
+                y,
+                width,
+                height,
+                self._color(color, apply_brightness),
+            )
+
+        if self.animation.sleeping:
+            self._draw_sleeping_robot(block, appearance)
+            return
+
+        if appearance.accessory == "antenna":
+            sway = self._antenna_sway if not self.is_sleeping else 0
+            block(15 + sway, 1, 2, 4, appearance.trim_color)
+            block(13 + sway, 3, 6, 2, appearance.trim_color)
+
+        if appearance.head_shape == "wide":
+            block(4, 7, 24, 18, appearance.casing_color)
+            block(6, 5, 20, 2, appearance.casing_color)
+            block(7, 25, 18, 2, appearance.casing_color)
+            block(8, 27, 4, 2, appearance.trim_color)
+            block(20, 27, 4, 2, appearance.trim_color)
+            block(2, 11, 2, 7, appearance.trim_color)
+            block(28, 11, 2, 7, appearance.trim_color)
+        else:
+            block(7, 6, 18, 2, appearance.casing_color)
+            block(5, 8, 22, 14, appearance.casing_color)
+            block(7, 22, 18, 3, appearance.casing_color)
+            block(9, 25, 4, 2, appearance.trim_color)
+            block(19, 25, 4, 2, appearance.trim_color)
+            block(3, 11, 2, 7, appearance.trim_color)
+            block(27, 11, 2, 7, appearance.trim_color)
+
+        if appearance.head_shape == "soft":
+            block(6, 7, 20, 1, appearance.trim_color)
+            block(4, 9, 1, 12, appearance.trim_color)
+            block(27, 9, 1, 12, appearance.trim_color)
+
+        block(8, 10, 16, 11, appearance.trim_color)
+        block(9, 11, 14, 9, appearance.screen_color)
+        self._draw_face(block, appearance)
+
+        if appearance.accessory == "glasses":
+            block(9, 12, 6, 1, appearance.trim_color)
+            block(9, 17, 6, 1, appearance.trim_color)
+            block(9, 12, 1, 6, appearance.trim_color)
+            block(14, 12, 1, 6, appearance.trim_color)
+            block(17, 12, 6, 1, appearance.trim_color)
+            block(17, 17, 6, 1, appearance.trim_color)
+            block(17, 12, 1, 6, appearance.trim_color)
+            block(22, 12, 1, 6, appearance.trim_color)
+            block(15, 14, 2, 1, appearance.trim_color)
+            block(8, 13, 1, 1, appearance.trim_color)
+            block(23, 13, 1, 1, appearance.trim_color)
+        elif appearance.accessory == "bow":
+            block(22, 6, 2, 2, appearance.cheek_color)
+            block(25, 6, 2, 2, appearance.cheek_color)
+            block(24, 6, 1, 2, appearance.trim_color)
+
+        block(10, 23, 2, 1, appearance.trim_color)
+        block(15, 23, 2, 1, appearance.trim_color)
+        block(20, 23, 2, 1, appearance.trim_color)
+
+        if self._idle_gesture == "sparkle" and self._gesture_ticks % 2:
+            block(3, 8, 1, 1, appearance.eye_color)
+            block(27, 9, 1, 1, appearance.cheek_color)
+            block(28, 7, 1, 1, appearance.eye_color)
+        elif self._idle_gesture == "wave" and self._gesture_ticks % 2:
+            block(1, 6, 2, 2, appearance.trim_color)
+            block(2, 8, 2, 2, appearance.trim_color)
+            block(3, 10, 2, 2, appearance.trim_color)
+
+    def _draw_sleeping_robot(self, block, appearance: Appearance) -> None:
+        block(3, 10, 3, 15, appearance.trim_color)
+        block(5, 20, 24, 3, appearance.casing_color)
+        block(4, 23, 26, 2, appearance.trim_color)
+        block(6, 25, 2, 4, appearance.trim_color)
+        block(26, 25, 2, 4, appearance.trim_color)
+        block(6, 17, 10, 4, appearance.casing_color)
+        block(15, 16, 13, 5, appearance.trim_color)
+
+        block(8, 10, 10, 9, appearance.casing_color)
+        block(10, 12, 6, 5, appearance.screen_color)
+        block(11, 14, 2, 1, appearance.eye_color)
+        block(14, 14, 2, 1, appearance.eye_color)
+        block(12, 16, 2, 1, appearance.eye_color)
+        if appearance.cheeks:
+            block(10, 16, 1, 1, appearance.cheek_color)
+            block(15, 16, 1, 1, appearance.cheek_color)
+
+        def draw_z(x: int, y: int, color: str) -> None:
+            block(x, y, 4, 1, color)
+            block(x + 2, y + 1, 1, 1, color)
+            block(x + 1, y + 2, 1, 1, color)
+            block(x, y + 3, 4, 1, color)
+
+        phase = self._sleep_phase
+        draw_z(19 + phase // 2, 11 - phase, appearance.eye_color)
+        draw_z(23 + phase // 2, 6 - phase, appearance.eye_color)
+        draw_z(27, 1, appearance.eye_color)
+
+    def _draw_face(self, block, appearance: Appearance) -> None:
+        expression = self.animation.expression
+        if expression == Expression.SLEEP:
+            block(11, 14, 4, 1, appearance.eye_color)
+            block(18, 14, 4, 1, appearance.eye_color)
+            block(15, 18, 2, 1, appearance.eye_color)
+            return
+
+        if expression == Expression.HAPPY:
+            block(11, 14, 4, 1, appearance.eye_color)
+            block(18, 14, 4, 1, appearance.eye_color)
+        elif expression == Expression.THINKING:
+            block(11 + self._gaze, 13, 3, 4, appearance.eye_color)
+            block(18 - self._gaze, 13, 3, 4, appearance.eye_color)
+            block(11, 11, 3, 1, appearance.trim_color)
+            block(19, 12, 3, 1, appearance.trim_color)
+        elif expression == Expression.CURIOUS:
+            block(11, 12, 3, 5, appearance.eye_color)
+            block(18, 13, 3, 4, appearance.eye_color)
+            block(11, 11, 3, 1, appearance.trim_color)
+        elif self._blink:
+            block(11, 14, 4, 1, appearance.eye_color)
+            block(18, 14, 4, 1, appearance.eye_color)
+        elif expression == Expression.SURPRISED:
+            block(11, 12, 4, 5, appearance.eye_color)
+            block(18, 12, 4, 5, appearance.eye_color)
+            block(12, 13, 1, 2, "#fff8ff")
+            block(19, 13, 1, 2, "#fff8ff")
+        elif appearance.eye_style == "sleepy" or expression == Expression.SAD:
+            block(11, 14, 4, 2, appearance.eye_color)
+            block(18, 14, 4, 2, appearance.eye_color)
+            block(10, 13, 5, 1, appearance.trim_color)
+            block(18, 13, 5, 1, appearance.trim_color)
+        else:
+            eye_height = 3 if appearance.eye_style == "square" else 4
+            eye_y = 14 if appearance.eye_style == "square" else 13
+            gaze = 0 if self.animation.sleeping else self._gaze
+            block(11 + gaze, eye_y, 3, eye_height, appearance.eye_color)
+            block(18 + gaze, eye_y, 3, eye_height, appearance.eye_color)
+            block(12 + gaze, eye_y + 1, 1, 2, "#fff8ff")
+            block(19 + gaze, eye_y + 1, 1, 2, "#fff8ff")
+
+        if appearance.cheeks:
+            block(9, 17, 2, 2, appearance.cheek_color)
+            block(21, 17, 2, 2, appearance.cheek_color)
+
+        if expression == Expression.SURPRISED or appearance.mouth_style == "open":
+            block(14, 17, 4, 3, appearance.eye_color)
+            block(15, 18, 2, 1, appearance.screen_color)
+        elif expression == Expression.SAD:
+            block(14, 19, 4, 1, appearance.eye_color)
+            block(14, 18, 1, 1, appearance.eye_color)
+            block(17, 18, 1, 1, appearance.eye_color)
+        elif expression == Expression.THINKING:
+            block(14, 18, 4, 1, appearance.eye_color)
+            block(17, 17, 1, 1, appearance.eye_color)
+        elif expression == Expression.HAPPY or appearance.mouth_style == "smile":
+            block(14, 18, 4, 1, appearance.eye_color)
+            block(13, 17, 1, 1, appearance.eye_color)
+            block(18, 17, 1, 1, appearance.eye_color)
+        else:
+            block(14, 18, 4, 1, appearance.eye_color)
+
+        if expression == Expression.FOCUSED:
+            block(10, 11, 3, 1, appearance.trim_color)
+            block(19, 11, 3, 1, appearance.trim_color)
+        elif expression == Expression.GAMER:
+            block(10, 12, 4, 1, appearance.trim_color)
+            block(18, 12, 4, 1, appearance.trim_color)
+        elif expression == Expression.DANCE:
+            block(10, 9, 2, 1, appearance.cheek_color)
+            block(21, 9, 2, 1, appearance.cheek_color)
+        elif expression == Expression.WAKE:
+            block(10, 11, 5, 1, appearance.trim_color)
+            block(17, 11, 5, 1, appearance.trim_color)
+
+    def _draw_pixel_overrides(
+        self,
+        painter: QPainter,
+        appearance: Appearance,
+        apply_brightness: bool,
+    ) -> None:
+        for coordinate, color in appearance.pixels.items():
+            x_text, y_text = coordinate.split(",", maxsplit=1)
+            x, y = int(x_text), int(y_text)
+            if color is None:
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+                painter.fillRect(x, y, 1, 1, Qt.GlobalColor.transparent)
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            else:
+                painter.fillRect(
+                    x,
+                    y,
+                    1,
+                    1,
+                    self._color(color, apply_brightness),
+                )
+
+    def _color(self, color: str, apply_brightness: bool) -> QColor:
+        result = QColor(color)
+        if apply_brightness:
+            result.setRgb(
+                min(255, int(result.red() * self._brightness)),
+                min(255, int(result.green() * self._brightness)),
+                min(255, int(result.blue() * self._brightness)),
+                result.alpha(),
+            )
+        return result
+
+    def _schedule_blink(self) -> None:
+        if not self.is_sleeping:
+            self._blink_timer.start(int(random.randint(2200, 4200) / self._speed))
+
+    def _start_blink(self) -> None:
+        if self.is_sleeping:
+            return
+        self._blink_timer.stop()
+        self._blink = True
+        self.update()
+        QTimer.singleShot(int(140 / self._speed), self._finish_blink)
+
+    def _finish_blink(self) -> None:
+        self._blink = False
+        self.update()
+        self._schedule_blink()
+        if random.random() < 0.18:
+            QTimer.singleShot(170, self._start_blink)
+
+    def _animate_idle(self) -> None:
+        if self.is_sleeping:
+            self._sleep_phase = (self._sleep_phase + 1) % 4
+            self.update()
+            return
+        if self._idle_gesture == "bounce":
+            bounce = (0, -1, -2, -1, 0, 1, 0)
+            self._bob = bounce[(7 - self._gesture_ticks) % len(bounce)]
+        elif self.animation.expression == Expression.DANCE:
+            dance = (0, -1, 0, 1)
+            self._bob = dance[self._bob_step % len(dance)]
+        else:
+            idle = (0, 0, 1, 0, -1, 0)
+            self._bob = idle[self._bob_step % len(idle)]
+        self._bob_step += 1
+
+        if random.randrange(8) == 0:
+            self._gaze = random.choice((-1, 0, 1))
+        if self.animation.expression == Expression.DANCE:
+            self._gaze = random.choice((-1, 1))
+
+        if self.appearance.accessory == "antenna" and random.randrange(5) == 0:
+            self._antenna_sway = 1 - self._antenna_sway
+
+        if self._idle_gesture is not None:
+            self._gesture_ticks -= 1
+            if self._gesture_ticks <= 0:
+                self._idle_gesture = None
+                self._schedule_idle_gesture()
+        self.update()
+
+    def _begin_random_idle_gesture(self) -> None:
+        if self.is_sleeping or self.animation.expression != Expression.REST:
+            self._schedule_idle_gesture()
+            return
+        self._begin_idle_gesture(random.choice(("bounce", "sparkle", "wave")))
+
+    def _begin_idle_gesture(self, gesture: str) -> None:
+        if self.is_sleeping or self.animation.expression != Expression.REST:
+            return
+        self._idle_gesture = gesture
+        self._gesture_ticks = 7 if gesture == "bounce" else 9
+        self.update()
+
+    def _schedule_idle_gesture(self) -> None:
+        if not self.is_sleeping and self.animation.expression == Expression.REST:
+            self._gesture_timer.start(random.randint(7000, 13000))
+
+    def _set_animation_interval(self) -> None:
+        self._animation_timer.setInterval(max(40, int(140 / self._speed)))
+
+    def _finish_waking(self) -> None:
+        self.animation.finish_waking()
+        if self.animation.expression == Expression.REST:
+            self._schedule_idle_gesture()
+        self.update()

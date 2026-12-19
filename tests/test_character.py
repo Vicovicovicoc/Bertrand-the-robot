@@ -1,0 +1,91 @@
+import os
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QEventLoop, QPoint, QTimer
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtWidgets import QApplication
+
+from character.appearance import Appearance
+from character.character import CharacterWidget
+
+
+class CharacterWidgetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_blink_changes_state_and_returns_to_open_eyes(self) -> None:
+        character = CharacterWidget()
+        self.assertFalse(character._blink)
+
+        character.trigger_blink()
+        self.assertTrue(character._blink)
+
+        loop = QEventLoop()
+        QTimer.singleShot(200, loop.quit)
+        loop.exec()
+        self.assertFalse(character._blink)
+        character.close()
+
+    def test_widget_renders_without_errors(self) -> None:
+        character = CharacterWidget()
+        character.resize(320, 320)
+        character.show()
+        self.app.processEvents()
+        image = QImage(320, 320, QImage.Format.Format_ARGB32)
+        image.fill(0)
+        painter = QPainter(image)
+        character.render(painter, QPoint())
+        painter.end()
+        self.assertGreater(image.pixelColor(160, 160).alpha(), 0)
+        character.close()
+
+    def test_sleeping_sprite_shows_bertrand_in_bed_with_pixel_zs(self) -> None:
+        character = CharacterWidget()
+        character.sleep()
+
+        sprite = character.render_sprite()
+
+        self.assertEqual(
+            sprite.pixelColor(3, 10).name(),
+            character.appearance.trim_color,
+        )
+        self.assertEqual(
+            sprite.pixelColor(5, 20).name(),
+            character.appearance.casing_color,
+        )
+        self.assertEqual(
+            sprite.pixelColor(19, 11).name(),
+            character.appearance.eye_color,
+        )
+        character._animate_idle()
+        self.assertNotEqual(sprite, character.render_sprite())
+        character.close()
+
+    def test_glasses_frame_is_aligned_around_both_eyes(self) -> None:
+        character = CharacterWidget(Appearance(accessory="glasses"))
+        sprite = character.render_sprite()
+
+        for x, y in ((9, 12), (9, 17), (14, 14), (16, 14), (17, 12), (22, 17)):
+            self.assertEqual(
+                sprite.pixelColor(x, y).name(),
+                character.appearance.trim_color,
+            )
+        character.close()
+
+    def test_idle_wave_animation_draws_a_pixel_hand(self) -> None:
+        character = CharacterWidget()
+        character._begin_idle_gesture("wave")
+
+        sprite = character.render_sprite()
+
+        self.assertEqual(
+            sprite.pixelColor(1, 6).name(),
+            character.appearance.trim_color,
+        )
+        character.close()
+
+if __name__ == "__main__":
+    unittest.main()

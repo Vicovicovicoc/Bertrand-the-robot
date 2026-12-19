@@ -1,0 +1,35 @@
+from collections import deque
+
+from chat.personality import SYSTEM_PROMPT
+
+
+class Conversation:
+    """Small in-memory context; it is never written to disk."""
+
+    def __init__(self, max_messages: int = 8) -> None:
+        self._messages: deque[dict[str, str]] = deque(maxlen=max_messages)
+
+    @property
+    def is_active(self) -> bool:
+        return bool(self._messages)
+
+    def add(self, role: str, content: str) -> None:
+        if role not in {"user", "assistant"}:
+            raise ValueError(f"Rôle de conversation invalide : {role}")
+        trimmed = content.strip()
+        if trimmed:
+            self._messages.append({"role": role, "content": trimmed[:1200]})
+
+    def for_generation(self, extra_user_message: str | None = None) -> list[dict[str, str]]:
+        result = [{"role": "system", "content": SYSTEM_PROMPT}]
+        result.extend(dict(message) for message in self._messages)
+        if extra_user_message:
+            result.append({"role": "user", "content": extra_user_message[:500]})
+        return result
+
+    def clear(self) -> None:
+        self._messages.clear()
+
+    def discard_last(self, role: str) -> None:
+        if self._messages and self._messages[-1]["role"] == role:
+            self._messages.pop()

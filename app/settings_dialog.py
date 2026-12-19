@@ -1,0 +1,222 @@
+import re
+from copy import deepcopy
+
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.settings import AppSettings
+from app.themes import DIALOG_STYLESHEET, THEMES
+from character.expressions import Expression
+
+
+_RE_ACTION = re.compile(r"^[a-zA-Z0-9_. -]+$")
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, settings: AppSettings, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Réglages de Bertrand")
+        self.setMinimumSize(470, 560)
+        self._initial = deepcopy(settings)
+
+        layout = QVBoxLayout(self)
+        tabs = QTabWidget(self)
+        tabs.addTab(self._build_appearance_tab(), "Apparence")
+        tabs.addTab(self._build_ai_tab(), "Compagnon")
+        tabs.addTab(self._build_system_tab(), "Système")
+        layout.addWidget(tabs)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel,
+            parent=self,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.setStyleSheet(DIALOG_STYLESHEET)
+
+    def _build_appearance_tab(self) -> QWidget:
+        tab = QWidget(self)
+        form = QFormLayout(tab)
+        self.theme_choice = QComboBox(tab)
+        for key, theme in THEMES.items():
+            self.theme_choice.addItem(theme.name, key)
+        self.theme_choice.addItem("Personnalisé", "custom")
+        self.theme_choice.setCurrentIndex(
+            max(0, self.theme_choice.findData(self._initial.theme))
+        )
+        form.addRow("Thème", self.theme_choice)
+
+        self.scale = self._spin(70, 140, self._initial.character_scale, "%")
+        self.speed = self._spin(50, 200, self._initial.animation_speed, "%")
+        self.brightness = self._spin(30, 140, self._initial.brightness, "%")
+        form.addRow("Taille du personnage", self.scale)
+        form.addRow("Vitesse des animations", self.speed)
+        form.addRow("Luminosité", self.brightness)
+
+        self.reactions = QCheckBox(
+            "Adapter l'expression à l'application active", tab
+        )
+        self.reactions.setChecked(self._initial.application_reactions)
+        self.reactions.setToolTip(
+            "Seul le nom de l'exécutable est consulté. "
+            "Aucun titre, contenu ou frappe clavier n'est lu."
+        )
+        form.addRow("Réactions", self.reactions)
+        self.reaction_rules = QPlainTextEdit(tab)
+        self.reaction_rules.setPlainText(
+            "\n".join(
+                f"{executable} = {expression}"
+                for executable, expression in self._initial.reaction_rules.items()
+            )
+        )
+        self.reaction_rules.setMaximumHeight(110)
+        self.reaction_rules.setPlaceholderText(
+            "code.exe = focused\nchrome.exe = curious"
+        )
+        form.addRow("Associations (exécutable = expression)", self.reaction_rules)
+        return tab
+
+    def _build_ai_tab(self) -> QWidget:
+        tab = QWidget(self)
+        form = QFormLayout(tab)
+        self.ai_enabled = QCheckBox("Activer la réponse par IA locale", tab)
+        self.ai_enabled.setChecked(self._initial.ai_enabled)
+        form.addRow("IA locale", self.ai_enabled)
+
+        model_row = QHBoxLayout()
+        self.model_path = QLineEdit(self._initial.model_path, tab)
+        self.model_path.setPlaceholderText("Chemin vers un modèle .gguf")
+        browse_model = QPushButton("Parcourir…", tab)
+        browse_model.clicked.connect(self._browse_model)
+        model_row.addWidget(self.model_path, 1)
+        model_row.addWidget(browse_model)
+        form.addRow("Modèle GGUF", model_row)
+        note = QLabel(
+            "Moteur facultatif : python -m pip install llama-cpp-python. "
+            "Le modèle GGUF doit être choisi localement; aucun téléchargement automatique.",
+            tab,
+        )
+        note.setWordWrap(True)
+        form.addRow(note)
+
+        self.spontaneous = QCheckBox("Autoriser Bertrand à prendre l'initiative", tab)
+        self.spontaneous.setChecked(self._initial.spontaneous_enabled)
+        form.addRow("Messages spontanés", self.spontaneous)
+        self.interval = self._spin(
+            1, 60, self._initial.spontaneous_interval_minutes, " min"
+        )
+        form.addRow("Fréquence moyenne", self.interval)
+        self.silent = QCheckBox("Mode silencieux (aucun message spontané)", tab)
+        self.silent.setChecked(self._initial.silent)
+        form.addRow("Silence", self.silent)
+        return tab
+
+    def _build_system_tab(self) -> QWidget:
+        tab = QWidget(self)
+        form = QFormLayout(tab)
+        folder_row = QHBoxLayout()
+        self.data_directory = QLineEdit(self._initial.data_directory, tab)
+        browse_folder = QPushButton("Parcourir…", tab)
+        browse_folder.clicked.connect(self._browse_folder)
+        folder_row.addWidget(self.data_directory, 1)
+        folder_row.addWidget(browse_folder)
+        form.addRow("Dossier des personnages", folder_row)
+
+        self.autostart = QCheckBox(
+            "Lancer Bertrand à l'ouverture de session Windows", tab
+        )
+        self.autostart.setChecked(self._initial.autostart)
+        form.addRow("Démarrage", self.autostart)
+        return tab
+
+    @staticmethod
+    def _spin(minimum: int, maximum: int, value: int, suffix: str) -> QSpinBox:
+        spin = QSpinBox()
+        spin.setRange(minimum, maximum)
+        spin.setValue(value)
+        spin.setSuffix(suffix)
+        return spin
+
+    def _browse_model(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Choisir un modèle GGUF",
+            self.model_path.text(),
+            "Modèles GGUF (*.gguf);;Tous les fichiers (*.*)",
+        )
+        if path:
+            self.model_path.setText(path)
+
+    def _browse_folder(self) -> None:
+        path = QFileDialog.getExistingDirectory(
+            self, "Choisir le dossier des données", self.data_directory.text()
+        )
+        if path:
+            self.data_directory.setText(path)
+
+    def accept(self) -> None:
+        try:
+            self.values()
+        except ValueError as error:
+            QMessageBox.warning(self, "Réglages invalides", str(error))
+            return
+        super().accept()
+
+    def values(self) -> AppSettings:
+        values = deepcopy(self._initial)
+        values.theme = str(self.theme_choice.currentData())
+        values.character_scale = self.scale.value()
+        values.animation_speed = self.speed.value()
+        values.brightness = self.brightness.value()
+        values.application_reactions = self.reactions.isChecked()
+        values.reaction_rules = self._parse_reaction_rules(
+            self.reaction_rules.toPlainText()
+        )
+        values.ai_enabled = self.ai_enabled.isChecked()
+        values.model_path = self.model_path.text().strip()
+        values.spontaneous_enabled = self.spontaneous.isChecked()
+        values.spontaneous_interval_minutes = self.interval.value()
+        values.silent = self.silent.isChecked()
+        values.autostart = self.autostart.isChecked()
+        values.data_directory = self.data_directory.text().strip()
+        if not values.data_directory:
+            raise ValueError("Choisissez un dossier pour les profils.")
+        return values
+
+    @staticmethod
+    def _parse_reaction_rules(text: str) -> dict[str, str]:
+        supported = {expression.value for expression in Expression}
+        rules: dict[str, str] = {}
+        for line_number, line in enumerate(text.splitlines(), start=1):
+            entry = line.strip()
+            if not entry:
+                continue
+            if "=" not in entry:
+                raise ValueError(f"Ligne {line_number} : utilisez « exécutable = expression ».")
+            executable, expression = (part.strip().casefold() for part in entry.split("=", 1))
+            if not executable.endswith(".exe") or not _RE_ACTION.fullmatch(executable):
+                raise ValueError(f"Ligne {line_number} : nom d'exécutable invalide.")
+            if expression not in supported:
+                raise ValueError(
+                    f"Ligne {line_number} : expression inconnue ({expression})."
+                )
+            rules[executable] = expression
+        return rules

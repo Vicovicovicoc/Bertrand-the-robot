@@ -1,0 +1,141 @@
+# Bertrand Desktop
+
+Bertrand est un compagnon de bureau Windows en pixel art. L'application reste
+locale : elle ne lit ni le contenu des fenêtres, ni les frappes clavier et
+n'envoie pas les conversations à un service distant.
+
+## Installation
+
+Prérequis : Windows 11 et Python avec prise en charge de PySide6 (testé avec
+Python 3.14).
+
+Dans PowerShell, depuis le dossier du projet :
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py
+```
+
+Pour ouvrir directement les options en développement :
+
+```powershell
+.\.venv\Scripts\python.exe settings_main.py
+```
+
+L'environnement virtuel reste dans le dossier du projet et ne demande pas de
+droits administrateur. La dépendance graphique est PySide6-Essentials; Pillow
+et les modules Qt non utilisés ne sont pas nécessaires.
+
+## Fonctionnalités
+
+- Robot pixel art redimensionné sans lissage, clignements doubles, regard,
+  balancement d'antenne, petits bonds, scintillements et salut de la main.
+- Expressions de repos, joie, surprise, tristesse, curiosité, réflexion,
+  sommeil/réveil, concentration, jeu et danse.
+- Personnalisation rapide de la tête, des yeux, de la bouche, des joues, des
+  couleurs et accessoires, avec aperçu immédiat.
+- Éditeur 32 × 32 avec crayon, gomme, palette, annuler/rétablir et aperçu.
+- Profils JSON nommés, chargeables et enregistrés dans le dossier configuré.
+- Thèmes pastel, rétro monochrome, néon et personnalisé.
+- Réglages persistants : taille, vitesse, luminosité, réactions, IA locale,
+  fréquence des remarques, mode silencieux, dossier de données et démarrage
+  automatique Windows (clé utilisateur).
+- Réactions configurables par nom d'exécutable actif (par exemple
+  `code.exe = focused`); activées par défaut et désactivables dans les réglages.
+  Seul le nom du processus est interrogé. Bertrand et ses outils sont exclus de
+  la détection pour éviter que sa propre fenêtre annule une réaction. À la
+  première ouverture après cette mise à jour, les anciens réglages sont migrés
+  vers l'activation des réactions; tu peux ensuite les désactiver.
+- Champ de message minimal et bulle BD temporaire; aucune liste ou archive
+  visible de conversations. Le contexte IA reste en mémoire et peut être effacé.
+- Petite fenêtre Windows classique, déplaçable depuis sa barre de titre et
+  redimensionnable; elle n'affiche que le personnage et le champ de texte
+  (Entrée pour envoyer). La bulle de parole s'affiche au-dessus du personnage.
+- En veille, Bertrand dort dans un lit pixel art avec des « Z » qui flottent.
+- Paramètres et personnalisation dans une application séparée; les menus ont
+  des bordures nettes et carrées façon pixel art.
+- Réponses hors ligne intégrées pour les salutations, l'heure, la date, les
+  blagues, l'identité de Bertrand, quelques questions sur ses capacités, etc.
+  Les questions non reconnues sont transmises à l'IA locale si elle est activée.
+- Remarques spontanées espacées aléatoirement autour de la fréquence choisie,
+  avec des questions légères, sans répétition avant épuisement de la liste de secours.
+
+## IA locale (facultative)
+
+Le moteur et le modèle ne sont pas installés ni téléchargés automatiquement.
+Pour activer la génération :
+
+1. Installe `llama-cpp-python` dans `.venv` :
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m pip install llama-cpp-python
+   ```
+
+2. Fournis toi-même un modèle GGUF compatible avec llama.cpp (Qwen3-0.6B
+   quantifié 4 bits est un candidat léger).
+3. Dans **Réglages → Compagnon**, active l'IA et sélectionne le fichier `.gguf`.
+
+La génération tourne dans un thread séparé; les animations et la fenêtre
+restent réactives. Si le moteur ou le modèle manque, Bertrand l'indique dans sa
+bulle. La compatibilité des roues llama.cpp varie selon la version de Python et
+la machine; ne contourne pas les restrictions d'installation d'un ordinateur
+administré.
+
+Les remarques pré-écrites restent disponibles hors ligne sans modèle. Aucun
+résultat généré par un modèle n'a été validé dans ce dépôt, faute de modèle
+fourni.
+
+## Construire l'exécutable Windows
+
+PyInstaller est séparé des dépendances normales. Depuis PowerShell :
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --onefile --name Bertrand --distpath .\dist\release --workpath .\build\BertrandRelease main.py
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --onefile --name BertrandParametres --distpath .\dist\release --workpath .\build\BertrandParametresRelease settings_main.py
+```
+
+Les résultats sont `dist\release\Bertrand.exe` et
+`dist\release\BertrandParametres.exe`.
+Garde-les dans le même dossier : Bertrand ouvre ainsi l'application des
+paramètres depuis son menu clic droit. Les changements de paramètres sont
+rechargés lorsque Bertrand reprend le focus. Le moteur `llama-cpp-python` doit
+être installé dans l'environnement avant la compilation pour être inclus dans
+les exécutables; aucun modèle GGUF n'est embarqué ou téléchargé. Le premier
+lancement peut prendre quelques secondes pendant l'extraction temporaire des
+fichiers PyInstaller.
+
+## Données et vie privée
+
+- Les paramètres sont enregistrés via `QSettings` dans le profil Windows.
+- Les personnages sont des fichiers JSON versionnés dans le dossier local configurable.
+- Le contexte de discussion n'est pas écrit sur disque.
+- La détection d'application utilise l'API Windows pour demander uniquement le
+  chemin de l'exécutable au premier plan; elle ne lit pas le titre ni le contenu
+  de sa fenêtre. Les réactions peuvent être désactivées.
+- Le mode silencieux coupe les remarques spontanées; le bouton sommeil les
+  suspend aussi.
+
+## Tests
+
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Les tests couvrent le rendu pixel, les expressions sommeil/réveil, les profils,
+les réglages, l'éditeur, la bulle, la mémoire limitée, les remarques et le
+chemin d'erreur asynchrone quand le modèle local est absent.
+
+## Organisation
+
+- `app/` : démarrage, fenêtre, réglages, thèmes et lancement Windows
+- `character/` : apparence portable, expressions, animations et rendu
+- `customization/` : profils, personnalisation rapide et éditeur pixel
+- `chat/` : bulle, contexte éphémère, remarques et adaptateur llama.cpp
+- `integrations/` : détection Windows limitée à l'application active
+- `tests/` : tests unitaires et tests Qt hors écran
+
+macOS et la communication série vers un ESP32-S3 ne sont pas développés dans
+cette version.
