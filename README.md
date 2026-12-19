@@ -46,7 +46,9 @@ et les modules Qt non utilisés ne sont pas nécessaires.
   Seul le nom du processus est interrogé. Bertrand et ses outils sont exclus de
   la détection pour éviter que sa propre fenêtre annule une réaction. À la
   première ouverture après cette mise à jour, les anciens réglages sont migrés
-  vers l'activation des réactions; tu peux ensuite les désactiver.
+  vers l'activation des réactions; tu peux ensuite les désactiver. Les
+  éditeurs courants, navigateurs, lecteurs musicaux et plusieurs jeux ont des
+  expressions animées dédiées.
 - Champ de message minimal et bulle BD temporaire; aucune liste ou archive
   visible de conversations. Le contexte IA reste en mémoire et peut être effacé.
 - Petite fenêtre Windows classique, déplaçable depuis sa barre de titre et
@@ -66,21 +68,31 @@ et les modules Qt non utilisés ne sont pas nécessaires.
 Le moteur et le modèle ne sont pas installés ni téléchargés automatiquement.
 Pour activer la génération :
 
-1. Installe `llama-cpp-python` dans `.venv` :
+1. Installe `llama-cpp-python` dans l'environnement du projet :
 
    ```powershell
-   .\.venv\Scripts\python.exe -m pip install llama-cpp-python
+   .\.venv\Scripts\python.exe -m pip install -r requirements-ai.txt
    ```
 
 2. Fournis toi-même un modèle GGUF compatible avec llama.cpp (Qwen3-0.6B
    quantifié 4 bits est un candidat léger).
 3. Dans **Réglages → Compagnon**, active l'IA et sélectionne le fichier `.gguf`.
+4. Si tu utilises les exécutables, lance `.\build_windows.ps1` après
+   l'installation du moteur. PyInstaller inclut alors explicitement `llama_cpp`
+   dans `Bertrand.exe`; installer le moteur dans un autre Python ou après la
+   compilation ne suffit pas. `BertrandParametres.exe` n'a pas besoin du moteur.
+
+`requirements-ai.txt` utilise l'index officiel des roues CPU Windows de
+`llama-cpp-python`, ce qui évite normalement de compiler llama.cpp localement.
+Si aucune roue compatible n'est trouvée, l'installation depuis les sources
+nécessite un compilateur C++ et CMake; utilise alors une version Python prise en
+charge par le paquet et installe le moteur dans le même `.venv` que PyInstaller.
 
 La génération tourne dans un thread séparé; les animations et la fenêtre
-restent réactives. Si le moteur ou le modèle manque, Bertrand l'indique dans sa
-bulle. La compatibilité des roues llama.cpp varie selon la version de Python et
-la machine; ne contourne pas les restrictions d'installation d'un ordinateur
-administré.
+restent réactives. Si le moteur manque ou si le modèle est incompatible,
+Bertrand affiche l'erreur technique dans sa bulle. La compatibilité des roues
+llama.cpp varie selon Python et la machine; ne contourne pas les restrictions
+d'installation d'un ordinateur administré.
 
 Les remarques pré-écrites restent disponibles hors ligne sans modèle. Aucun
 résultat généré par un modèle n'a été validé dans ce dépôt, faute de modèle
@@ -91,9 +103,7 @@ fourni.
 PyInstaller est séparé des dépendances normales. Depuis PowerShell :
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --onefile --name Bertrand --distpath .\dist\release --workpath .\build\BertrandRelease main.py
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --onefile --name BertrandParametres --distpath .\dist\release --workpath .\build\BertrandParametresRelease settings_main.py
+.\build_windows.ps1
 ```
 
 Les résultats sont `dist\release\Bertrand.exe` et
@@ -101,8 +111,9 @@ Les résultats sont `dist\release\Bertrand.exe` et
 Garde-les dans le même dossier : Bertrand ouvre ainsi l'application des
 paramètres depuis son menu clic droit. Les changements de paramètres sont
 rechargés lorsque Bertrand reprend le focus. Le moteur `llama-cpp-python` doit
-être installé dans l'environnement avant la compilation pour être inclus dans
-les exécutables; aucun modèle GGUF n'est embarqué ou téléchargé. Le premier
+être installé dans `.venv` avant la compilation pour être inclus dans
+`Bertrand.exe`; aucun modèle GGUF n'est embarqué ou téléchargé. Le script
+signale explicitement si l'exécutable sera compilé sans le moteur. Le premier
 lancement peut prendre quelques secondes pendant l'extraction temporaire des
 fichiers PyInstaller.
 

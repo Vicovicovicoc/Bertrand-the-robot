@@ -1,8 +1,10 @@
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -270,8 +272,20 @@ class FeatureTests(unittest.TestCase):
             Expression.FOCUSED,
         )
         self.assertEqual(
+            expression_for_application("PyCharm64.exe"),
+            Expression.FOCUSED,
+        )
+        self.assertEqual(
+            expression_for_application("vivaldi.exe"),
+            Expression.CURIOUS,
+        )
+        self.assertEqual(
             expression_for_application("Spotify.exe"),
             Expression.DANCE,
+        )
+        self.assertEqual(
+            expression_for_application("RobloxPlayerBeta.exe"),
+            Expression.GAMER,
         )
         self.assertIsNone(expression_for_application("unknown.exe"))
 
@@ -290,6 +304,24 @@ class FeatureTests(unittest.TestCase):
     def test_missing_local_model_returns_install_guidance(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "Aucun modèle local"):
             next(LocalAI("").stream([]))
+
+    def test_missing_llama_engine_explains_environment_and_rebuild(self) -> None:
+        with tempfile.NamedTemporaryFile(suffix=".gguf") as model:
+            with patch.dict(sys.modules, {"llama_cpp": None}):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "requirements-ai.txt.*reconstruis Bertrand.exe",
+                ):
+                    next(LocalAI(model.name).stream([]))
+
+    def test_unsupported_cpu_instruction_has_actionable_error(self) -> None:
+        loader = SimpleNamespace(
+            Llama=Mock(side_effect=OSError(-1073741795, "illegal instruction"))
+        )
+        with tempfile.NamedTemporaryFile(suffix=".gguf") as model:
+            with patch.dict(sys.modules, {"llama_cpp": loader}):
+                with self.assertRaisesRegex(RuntimeError, "instructions CPU.*AVX/AVX2"):
+                    next(LocalAI(model.name).stream([]))
 
     def test_speech_bubble_replaces_text_and_sets_reading_duration(self) -> None:
         owner = QWidget()

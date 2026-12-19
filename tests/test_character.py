@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from character.appearance import Appearance
 from character.character import CharacterWidget
+from character.expressions import Expression
 
 
 class CharacterWidgetTests(unittest.TestCase):
@@ -86,6 +87,24 @@ class CharacterWidgetTests(unittest.TestCase):
             character.appearance.trim_color,
         )
         character.close()
+
+    def test_application_expressions_animate_across_frames(self) -> None:
+        for expression in (
+            Expression.DANCE,
+            Expression.GAMER,
+            Expression.FOCUSED,
+        ):
+            with self.subTest(expression=expression):
+                character = CharacterWidget()
+                character.set_expression(expression)
+                before = character.render_sprite()
+
+                character._animate_idle()
+                after = character.render_sprite()
+
+                self.assertNotEqual(before, after)
+                character.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -110,8 +110,10 @@ class SettingsDialog(QDialog):
         model_row.addWidget(browse_model)
         form.addRow("Modèle GGUF", model_row)
         note = QLabel(
-            "Moteur facultatif : python -m pip install llama-cpp-python. "
-            "Le modèle GGUF doit être choisi localement; aucun téléchargement automatique.",
+            "Pour installer le moteur dans l'environnement du projet : "
+            ".venv\\Scripts\\python.exe -m pip install -r requirements-ai.txt. "
+            "Si tu utilises Bertrand.exe, reconstruis-le après l'installation pour "
+            "y inclure le moteur. Le modèle GGUF reste un fichier local séparé.",
             tab,
         )
         note.setWordWrap(True)

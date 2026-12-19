@@ -29,6 +29,7 @@ class CharacterWidget(QWidget):
         self._bob_step = 0
         self._sleep_phase = 0
         self._antenna_sway = 0
+        self._app_animation_frame = 0
         self._idle_gesture: str | None = None
         self._gesture_ticks = 0
         self._brightness = 1.0
@@ -186,6 +187,26 @@ class CharacterWidget(QWidget):
         block(9, 11, 14, 9, appearance.screen_color)
         self._draw_face(block, appearance)
 
+        if self.animation.expression == Expression.DANCE:
+            frame = self._app_animation_frame % 4
+            arm_height = (9, 12, 14, 11)[frame]
+            block(1, arm_height, 3, 2, appearance.trim_color)
+            block(28, 23 - arm_height, 3, 2, appearance.trim_color)
+            note_y = (3, 2, 4, 1)[frame]
+            block(3, note_y, 2, 1, appearance.cheek_color)
+            block(4, note_y - 2, 1, 2, appearance.cheek_color)
+            block(26, 5 - note_y % 3, 2, 1, appearance.eye_color)
+            block(27, 3 - note_y % 3, 1, 2, appearance.eye_color)
+        elif self.animation.expression == Expression.GAMER:
+            frame = self._app_animation_frame % 4
+            block(12, 21, 8, 2, appearance.trim_color)
+            block(13, 20, 6, 1, appearance.trim_color)
+            block(14, 21, 1, 1, appearance.eye_color)
+            block(17 + frame % 2, 21, 1, 1, appearance.cheek_color)
+        elif self.animation.expression == Expression.FOCUSED:
+            cursor_x = 10 + self._app_animation_frame % 12
+            block(cursor_x, 19, 1, 1, appearance.eye_color)
+
         if appearance.accessory == "glasses":
             block(9, 12, 6, 1, appearance.trim_color)
             block(9, 17, 6, 1, appearance.trim_color)
@@ -261,6 +282,10 @@ class CharacterWidget(QWidget):
             block(18 - self._gaze, 13, 3, 4, appearance.eye_color)
             block(11, 11, 3, 1, appearance.trim_color)
             block(19, 12, 3, 1, appearance.trim_color)
+        elif expression == Expression.DANCE:
+            eye_y = 13 if self._app_animation_frame % 4 in {0, 3} else 14
+            block(11, eye_y, 4, 2, appearance.eye_color)
+            block(18, eye_y, 4, 2, appearance.eye_color)
         elif expression == Expression.CURIOUS:
             block(11, 12, 3, 5, appearance.eye_color)
             block(18, 13, 3, 4, appearance.eye_color)
@@ -378,6 +403,7 @@ class CharacterWidget(QWidget):
             self._sleep_phase = (self._sleep_phase + 1) % 4
             self.update()
             return
+        self._app_animation_frame = (self._app_animation_frame + 1) % 24
         if self._idle_gesture == "bounce":
             bounce = (0, -1, -2, -1, 0, 1, 0)
             self._bob = bounce[(7 - self._gesture_ticks) % len(bounce)]

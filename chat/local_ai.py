@@ -24,18 +24,41 @@ class LocalAI:
         if self._model is None:
             try:
                 from llama_cpp import Llama
-            except ImportError as error:
+            except (ImportError, OSError) as error:
                 raise RuntimeError(
-                    "Le moteur llama-cpp-python n'est pas installé. "
-                    "Installe-le séparément pour activer l'IA locale."
+                    "Le moteur llama-cpp-python n'est pas disponible dans cette "
+                    "application. Dans le dossier du projet, installe-le avec "
+                    "« .venv\\Scripts\\python.exe -m pip install -r requirements-ai.txt », "
+                    "puis reconstruis Bertrand.exe. "
+                    f"Détail technique : {error}"
                 ) from error
-            self._model = Llama(
-                model_path=str(path),
-                n_ctx=2048,
-                n_threads=max(1, min(4, os.cpu_count() or 1)),
-                n_gpu_layers=0,
-                verbose=False,
-            )
+            try:
+                self._model = Llama(
+                    model_path=str(path),
+                    n_ctx=2048,
+                    n_threads=max(1, min(4, os.cpu_count() or 1)),
+                    n_gpu_layers=0,
+                    verbose=False,
+                )
+            except Exception as error:
+                illegal_instruction_codes = {-1073741795, 3221225501}
+                if isinstance(error, OSError) and (
+                    getattr(error, "winerror", None) in illegal_instruction_codes
+                    or error.errno in illegal_instruction_codes
+                ):
+                    raise RuntimeError(
+                        "Cette version de llama.cpp utilise des instructions CPU "
+                        "absentes de cet ordinateur. Il faut une version du moteur "
+                        "compilée sans AVX/AVX2 ou un modèle d'exécution compatible "
+                        "avec le processeur. "
+                        f"Détail technique : {error}"
+                    ) from error
+                raise RuntimeError(
+                    "llama.cpp n'a pas pu charger ce modèle GGUF. Vérifie que le "
+                    "modèle est complet et compatible avec la version installée, "
+                    "et que l'ordinateur dispose d'assez de mémoire. "
+                    f"Détail technique : {error}"
+                ) from error
 
         chunks = self._model.create_chat_completion(
             messages=messages,
