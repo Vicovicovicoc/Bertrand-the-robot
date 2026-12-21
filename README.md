@@ -55,25 +55,40 @@ et les modules Qt non utilisés ne sont pas nécessaires.
 - Le compagnon est une fenêtre Windows flottante sans bordure, translucide,
   toujours au premier plan et sans prise de focus clavier. Les zones pixels
   réellement transparentes renvoient les clics aux fenêtres dessous; le robot
-  reste saisissable et déplaçable à la souris.
+  reste saisissable et déplaçable à la souris. Son empreinte s'ajuste au réglage
+  de taille du personnage sans ajouter de zone transparente superflue.
 - Le champ de conversation et le bouton Envoyer sont dans un petit panneau
   indépendant ouvert depuis le menu clic droit du robot. Fermer ce panneau le
   masque sans fermer Bertrand. La bulle suit le robot et se replace dans les
-  limites de l'écran.
-- Un moteur physique léger gère la gravité, le sol des écrans, les bords et les
-  surfaces supérieures des fenêtres visibles. Bertrand peut marcher seul,
-  regarder le curseur, sursauter lorsqu'on le touche, être attrapé puis retomber.
-  Le profil Farceur peut aussi déclencher de petits sauts.
+  limites de l'écran; elle laisse également passer les clics.
+- Un moteur physique léger indépendant de l'IA gère la gravité, l'inertie, les
+  limites des écrans, les plateformes des fenêtres visibles, la marche, la
+  course, les sauts, les chutes, l'atterrissage et le rétablissement. Bertrand
+  peut attraper un rebord proche, s'y suspendre, se balancer puis grimper dessus.
+- Les poses et orientations (face, profil, trois-quarts, dos) sont séparées des
+  expressions et de l'apparence. Un clic sur le robot le fait sursauter; le
+  glisser le suspend au curseur, anime son balancement et le relâcher le fait
+  retomber. Il suit le curseur du regard.
+- Les fenêtres visibles sont observées par position uniquement. Le compagnon
+  peut réagir visuellement aux fenêtres qui apparaissent ou bougent près de lui,
+  sans lire leur contenu ni agir dessus. Les positions natives sont converties
+  en coordonnées Qt par écran pour gérer les facteurs DPI mixtes.
+- Un moteur de comportements pondérés choisit marche, course, saut, regard,
+  suspension ou escalade selon le profil; il limite les répétitions, respecte
+  chaque option de comportement et attend l'intervalle moyen réglé.
 - Bertrand peut s'endormir après une période d'inactivité réglable et se réveiller
   quand Windows détecte une nouvelle activité. Les options Comportement règlent
-  autonomie, curseur, observation des fenêtres, vitesse, sommeil et profils
-  Calme/Normal/Farceur.
+  autonomie, marche, course, sauts, escalade, curseur, observation des fenêtres,
+  vitesse, fréquence des initiatives, sommeil et profils Calme/Normal/Farceur.
 - En veille, Bertrand dort dans un lit pixel art avec des « Z » qui flottent.
 - Paramètres et personnalisation dans une application séparée; les menus ont
   des bordures nettes et carrées façon pixel art.
 - Réponses hors ligne intégrées pour les salutations, l'heure, la date, les
   blagues, l'identité de Bertrand, quelques questions sur ses capacités, etc.
   Les questions non reconnues sont transmises à l'IA locale si elle est activée.
+  L'IA peut proposer un marqueur d'intention parmi une liste fermée de mouvements;
+  le moteur vérifie l'autonomie, le contexte et les options avant de l'accepter.
+  Elle ne pilote jamais directement l'animation ni Windows.
 - Remarques spontanées espacées aléatoirement autour de la fréquence choisie,
   avec des questions légères, sans répétition avant épuisement de la liste de secours.
 
@@ -137,26 +152,33 @@ N4500), llama.cpp renvoie `0xc000001d`; l'IA locale ne peut donc pas être
 confirmée fonctionnelle sur ce processeur, même si le moteur est inclus dans
 l'exécutable. Les réponses hors ligne restent disponibles.
 
-## V2 — portée de cette première étape
+## Mouvements V2 — portée et limites
 
-Cette branche met en place le compagnon flottant, la saisie séparée, le
-déplacement/drag, la gravité, les collisions simples avec le sol et les bords
-supérieurs des fenêtres, ainsi que l'observation du curseur et des rectangles
-de fenêtres visibles. La physique et les réactions sont gérées par le programme
-et ne dépendent pas de l'IA.
+Le moteur de mouvement et les poses fonctionnent sans modèle. La marche et la
+course autonomes suivent les profils et les options; les rebords accessibles
+peuvent être attrapés puis escaladés. Les collisions restent volontairement
+simples : le robot atterrit sur les bords supérieurs détectés des fenêtres, mais
+ne pousse ni ne déplace aucune fenêtre et ne détecte pas leur contenu ou leur
+occlusion exacte à l'écran.
 
-Les animations de profil/dos, l'escalade, l'accrochage aux rebords, la suspension
-et le balancement sous le curseur, la récupération après une chute, l'évitement
-actif des fenêtres qui se déplacent et une validation multi-écrans/DPI restent
-à développer. Le clic traversant est activé pour les pixels transparents par le
-hit-test natif Windows; il doit encore être validé sur différentes configurations
-de moniteurs et de mise à l'échelle.
+Les exécutables ont été compilés et démarrés sur Windows. Le hit-test de
+transparence est couvert par les tests Qt, mais le clic traversant réel n'a pas
+encore été vérifié manuellement sur plusieurs applications. Les configurations
+matérielles multi-écrans et DPI mixtes ne sont pas toutes disponibles pour une
+validation physique; le calcul tient compte de la géométrie et du facteur
+d'échelle signalés par Windows/Qt.
+
+Les interactions avec les fenêtres demeurent visuelles et non intrusives. Le
+robot ne ferme, ne déplace, ne clique, ne tape, ne modifie ni n'exécute rien dans
+Windows.
 
 ## Données et vie privée
 
 - Les paramètres sont enregistrés via `QSettings` dans le profil Windows.
 - Les personnages sont des fichiers JSON versionnés dans le dossier local configurable.
 - Le contexte de discussion n'est pas écrit sur disque.
+- Le curseur est lu via Qt et les fenêtres visibles via leurs rectangles natifs;
+  la conversion d'échelle ne collecte pas leurs titres ni leur contenu.
 - La détection d'application utilise l'API Windows pour demander uniquement le
   chemin de l'exécutable au premier plan. La détection des fenêtres visibles
   conserve leurs rectangles, sans lire titre, contenu ou frappes. Bertrand ne
@@ -171,15 +193,15 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Les tests couvrent le rendu pixel, les expressions sommeil/réveil, les profils,
-les réglages de comportement, le drag et la physique, la veille/réactivation,
-le panneau de saisie indépendant, le clic traversant simulé, l'éditeur, la
-bulle, la mémoire limitée, les remarques et les erreurs de l'IA locale.
+Les tests couvrent le rendu pixel, les poses de mouvement et orientations,
+les profils et réglages, marche/saut/chute/atterrissage/escalade, la validation
+d'intentions IA, le clic traversant simulé, la bulle, la veille/réactivation,
+le panneau de saisie, l'éditeur, la mémoire limitée et le mode hors ligne.
 
 ## Organisation
 
 - `app/` : démarrage, fenêtre, réglages, thèmes et lancement Windows
-- `character/` : apparence portable, expressions, animations, rendu et physique 2D
+- `character/` : apparence portable, expressions, poses, comportements et physique 2D
 - `customization/` : profils, personnalisation rapide et éditeur pixel
 - `chat/` : bulle, contexte éphémère, remarques et adaptateur llama.cpp
 - `integrations/` : détection Windows de l'application active, du curseur et des rectangles de fenêtres

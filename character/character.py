@@ -4,7 +4,7 @@ from PySide6.QtCore import QRect, QTimer, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QWidget
 
-from character.animations import AnimationState
+from character.animations import AnimationState, MotionState, Orientation
 from character.appearance import Appearance
 from character.expressions import Expression
 
@@ -25,6 +25,7 @@ class CharacterWidget(QWidget):
         self.animation = AnimationState()
         self._blink = False
         self._gaze = 0
+        self._gaze_y = 0
         self._bob = 0
         self._bob_step = 0
         self._sleep_phase = 0
@@ -85,8 +86,13 @@ class CharacterWidget(QWidget):
             self._gesture_ticks = 0
         self.update()
 
-    def look_towards(self, horizontal_direction: int) -> None:
+    def look_towards(
+        self,
+        horizontal_direction: int,
+        vertical_direction: int = 0,
+    ) -> None:
         self._gaze = max(-1, min(1, horizontal_direction))
+        self._gaze_y = max(-1, min(1, vertical_direction))
         self.update()
 
     def set_dragged(self, dragged: bool) -> None:
@@ -94,8 +100,27 @@ class CharacterWidget(QWidget):
         self.update()
 
     def set_facing_left(self, facing_left: bool) -> None:
-        if self._facing_left != facing_left:
-            self._facing_left = facing_left
+        self.set_orientation(
+            Orientation.PROFILE_LEFT
+            if facing_left
+            else Orientation.PROFILE_RIGHT
+        )
+
+    def set_motion(self, motion: MotionState) -> None:
+        if self.animation.motion != motion:
+            self.animation.set_motion(motion)
+            if motion == MotionState.IDLE:
+                self._schedule_idle_gesture()
+            else:
+                self._gesture_timer.stop()
+                self._idle_gesture = None
+                self._gesture_ticks = 0
+            self.update()
+
+    def set_orientation(self, orientation: Orientation) -> None:
+        if self.animation.orientation != orientation:
+            self.animation.set_orientation(orientation)
+            self._facing_left = orientation == Orientation.PROFILE_LEFT
             self.update()
 
     def contains_character_point(self, position) -> bool:
@@ -108,6 +133,9 @@ class CharacterWidget(QWidget):
 
     def sleep(self) -> None:
         self.animation.sleep()
+        self._facing_left = False
+        self._gaze = 0
+        self._gaze_y = 0
         self._blink_timer.stop()
         self._gesture_timer.stop()
         self._idle_gesture = None
@@ -209,8 +237,18 @@ class CharacterWidget(QWidget):
             block(27, 9, 1, 12, appearance.trim_color)
 
         block(8, 10, 16, 11, appearance.trim_color)
-        block(9, 11, 14, 9, appearance.screen_color)
-        self._draw_face(block, appearance)
+        screen_color = (
+            appearance.casing_color
+            if self.animation.orientation == Orientation.BACK
+            else appearance.screen_color
+        )
+        block(9, 11, 14, 9, screen_color)
+        if self.animation.orientation == Orientation.BACK:
+            block(11, 13, 2, 2, appearance.trim_color)
+            block(19, 13, 2, 2, appearance.trim_color)
+            block(14, 17, 4, 1, appearance.trim_color)
+        else:
+            self._draw_face(block, appearance)
 
         if self.animation.expression == Expression.DANCE:
             frame = self._app_animation_frame % 4
@@ -249,12 +287,53 @@ class CharacterWidget(QWidget):
             block(25, 6, 2, 2, appearance.cheek_color)
             block(24, 6, 1, 2, appearance.trim_color)
 
+        motion = self.animation.motion
+        frame = self._app_animation_frame % 4
         if self._being_dragged:
             swing = self._app_animation_frame % 4
             block(1, 7 + swing % 2, 3, 5, appearance.trim_color)
             block(28, 7 + (swing + 2) % 2, 3, 5, appearance.trim_color)
             block(10, 23 + swing % 2, 2, 3, appearance.trim_color)
             block(20, 23 + (swing + 1) % 2, 2, 3, appearance.trim_color)
+        elif motion in {MotionState.WALKING, MotionState.RUNNING}:
+            stride = (0, 1, 0, -1)[frame]
+            arm = (0, 1, 0, -1)[frame]
+            block(1, 10 + arm, 4, 2, appearance.trim_color)
+            block(27, 10 - arm, 4, 2, appearance.trim_color)
+            block(9 + stride, 24, 3, 3, appearance.trim_color)
+            block(20 - stride, 24, 3, 3, appearance.trim_color)
+        elif motion == MotionState.JUMPING:
+            block(1, 7, 4, 2, appearance.trim_color)
+            block(27, 7, 4, 2, appearance.trim_color)
+            block(10, 24, 3, 2, appearance.trim_color)
+            block(19, 24, 3, 2, appearance.trim_color)
+        elif motion == MotionState.FALLING:
+            block(0, 11, 5, 2, appearance.trim_color)
+            block(27, 11, 5, 2, appearance.trim_color)
+            block(9, 24, 3, 3, appearance.trim_color)
+            block(20, 25, 3, 3, appearance.trim_color)
+        elif motion in {MotionState.LANDING, MotionState.RECOVERING}:
+            block(2, 17, 4, 2, appearance.trim_color)
+            block(26, 17, 4, 2, appearance.trim_color)
+            block(8, 24, 5, 2, appearance.trim_color)
+            block(19, 24, 5, 2, appearance.trim_color)
+        elif motion == MotionState.HANGING:
+            block(14, 2, 5, 2, appearance.trim_color)
+            block(15, 4, 3, 7, appearance.trim_color)
+            block(26, 14, 4, 3, appearance.trim_color)
+            block(9, 25, 3, 4, appearance.trim_color)
+            block(20, 25, 3, 4, appearance.trim_color)
+        elif motion == MotionState.CLIMBING:
+            offset = frame % 2
+            block(2, 5 + offset, 4, 7, appearance.trim_color)
+            block(26, 4 + 1 - offset, 4, 7, appearance.trim_color)
+            block(9 + offset, 25, 3, 3, appearance.trim_color)
+            block(20 - offset, 24, 3, 3, appearance.trim_color)
+        elif motion == MotionState.SWINGING:
+            block(2, 5 + frame % 2, 4, 7, appearance.trim_color)
+            block(26, 5 + (frame + 1) % 2, 4, 7, appearance.trim_color)
+            block(9, 24 + frame % 2, 3, 4, appearance.trim_color)
+            block(20, 24 + (frame + 1) % 2, 3, 4, appearance.trim_color)
         else:
             block(10, 23, 2, 1, appearance.trim_color)
             block(15, 23, 2, 1, appearance.trim_color)
@@ -300,6 +379,25 @@ class CharacterWidget(QWidget):
 
     def _draw_face(self, block, appearance: Appearance) -> None:
         expression = self.animation.expression
+        if self.animation.orientation in {
+            Orientation.PROFILE_LEFT,
+            Orientation.PROFILE_RIGHT,
+        }:
+            eye_x = (
+                11
+                if self.animation.orientation == Orientation.PROFILE_LEFT
+                else 18
+            )
+            block(eye_x, 13, 3, 4, appearance.eye_color)
+            block(eye_x + 1, 14, 1, 2, "#fff8ff")
+            if appearance.cheeks:
+                cheek_x = 18 if eye_x == 11 else 11
+                block(cheek_x, 17, 2, 2, appearance.cheek_color)
+            block(14, 18, 3, 1, appearance.eye_color)
+            if expression == Expression.SURPRISED:
+                block(15, 17, 3, 3, appearance.eye_color)
+            return
+
         if expression == Expression.SLEEP:
             block(11, 14, 4, 1, appearance.eye_color)
             block(18, 14, 4, 1, appearance.eye_color)
@@ -310,8 +408,8 @@ class CharacterWidget(QWidget):
             block(11, 14, 4, 1, appearance.eye_color)
             block(18, 14, 4, 1, appearance.eye_color)
         elif expression == Expression.THINKING:
-            block(11 + self._gaze, 13, 3, 4, appearance.eye_color)
-            block(18 - self._gaze, 13, 3, 4, appearance.eye_color)
+            block(11 + self._gaze, 13 + self._gaze_y, 3, 4, appearance.eye_color)
+            block(18 - self._gaze, 13 + self._gaze_y, 3, 4, appearance.eye_color)
             block(11, 11, 3, 1, appearance.trim_color)
             block(19, 12, 3, 1, appearance.trim_color)
         elif expression == Expression.DANCE:
@@ -352,7 +450,7 @@ class CharacterWidget(QWidget):
             block(18, 13, 5, 1, appearance.trim_color)
         else:
             eye_height = 3 if appearance.eye_style == "square" else 4
-            eye_y = 14 if appearance.eye_style == "square" else 13
+            eye_y = (14 if appearance.eye_style == "square" else 13) + self._gaze_y
             gaze = 0 if self.animation.sleeping else self._gaze
             block(11 + gaze, eye_y, 3, eye_height, appearance.eye_color)
             block(18 + gaze, eye_y, 3, eye_height, appearance.eye_color)
@@ -458,7 +556,13 @@ class CharacterWidget(QWidget):
             self.update()
             return
         self._app_animation_frame = (self._app_animation_frame + 1) % 24
-        if self._idle_gesture == "bounce":
+        if self.animation.motion == MotionState.RUNNING:
+            run = (0, -2, 0, 1)
+            self._bob = run[self._bob_step % len(run)]
+        elif self.animation.motion == MotionState.WALKING:
+            walk = (0, -1, 0, 1)
+            self._bob = walk[self._bob_step % len(walk)]
+        elif self._idle_gesture == "bounce":
             bounce = (0, -1, -2, -1, 0, 1, 0)
             self._bob = bounce[(7 - self._gesture_ticks) % len(bounce)]
         elif self.animation.expression == Expression.DANCE:
@@ -485,20 +589,32 @@ class CharacterWidget(QWidget):
         self.update()
 
     def _begin_random_idle_gesture(self) -> None:
-        if self.is_sleeping or self.animation.expression != Expression.REST:
+        if (
+            self.is_sleeping
+            or self.animation.motion != MotionState.IDLE
+            or self.animation.expression != Expression.REST
+        ):
             self._schedule_idle_gesture()
             return
         self._begin_idle_gesture(random.choice(("bounce", "sparkle", "wave")))
 
     def _begin_idle_gesture(self, gesture: str) -> None:
-        if self.is_sleeping or self.animation.expression != Expression.REST:
+        if (
+            self.is_sleeping
+            or self.animation.motion != MotionState.IDLE
+            or self.animation.expression != Expression.REST
+        ):
             return
         self._idle_gesture = gesture
         self._gesture_ticks = 7 if gesture == "bounce" else 9
         self.update()
 
     def _schedule_idle_gesture(self) -> None:
-        if not self.is_sleeping and self.animation.expression == Expression.REST:
+        if (
+            not self.is_sleeping
+            and self.animation.motion == MotionState.IDLE
+            and self.animation.expression == Expression.REST
+        ):
             self._gesture_timer.start(random.randint(7000, 13000))
 
     def _set_animation_interval(self) -> None:

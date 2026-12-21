@@ -3,6 +3,7 @@ import sys
 from ctypes import wintypes
 
 from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Signal
+from PySide6.QtGui import QCursor, QGuiApplication
 
 
 def system_idle_seconds() -> float:
@@ -64,13 +65,8 @@ class DesktopEnvironmentMonitor(QObject):
 
     @staticmethod
     def _read_cursor() -> tuple[int, int] | None:
-        point = wintypes.POINT()
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-        user32.GetCursorPos.restype = wintypes.BOOL
-        if not user32.GetCursorPos(ctypes.byref(point)):
-            return None
-        return point.x, point.y
+        point = QCursor.pos()
+        return point.x(), point.y()
 
     def _read_windows(self) -> tuple[tuple[int, int, int, int, int], ...]:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -106,17 +102,68 @@ class DesktopEnvironmentMonitor(QObject):
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
             if process_id.value == own_pid or process_id.value in self._ignored_pids:
                 return True
-            rect = wintypes.RECT()
-            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            native_rect = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(native_rect)):
                 return True
-            width = rect.right - rect.left
-            height = rect.bottom - rect.top
+            rect = self._logical_window_rect(hwnd, native_rect)
+            width = rect[2]
+            height = rect[3]
             if width < 120 or height < 40:
                 return True
-            results.append((int(hwnd), rect.left, rect.top, width, height))
+            results.append((int(hwnd), *rect))
             return True
 
         callback = callback_type(collect)
         if not user32.EnumWindows(callback, 0):
             return ()
         return tuple(results)
+
+    @staticmethod
+    def _logical_window_rect(hwnd: int, native_rect: wintypes.RECT) -> tuple[int, int, int, int]:
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+                ("szDevice", wintypes.WCHAR * 32),
+            ]
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+        user32.GetMonitorInfoW.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(MonitorInfo),
+        ]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        monitor = user32.MonitorFromWindow(hwnd, 2)
+        info = MonitorInfo()
+        info.cbSize = ctypes.sizeof(info)
+        screen = None
+        if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            device_name = info.szDevice.rstrip("\x00").casefold()
+            screen = next(
+                (
+                    candidate
+                    for candidate in QGuiApplication.screens()
+                    if candidate.name().casefold() == device_name
+                ),
+                None,
+            )
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+
+        scale = screen.devicePixelRatio() if screen is not None else 1.0
+        if screen is not None and monitor and info.cbSize:
+            logical_origin = screen.geometry().topLeft()
+            origin_x = info.rcMonitor.left
+            origin_y = info.rcMonitor.top
+            left = logical_origin.x() + round((native_rect.left - origin_x) / scale)
+            top = logical_origin.y() + round((native_rect.top - origin_y) / scale)
+        else:
+            left = round(native_rect.left / scale)
+            top = round(native_rect.top / scale)
+        width = round((native_rect.right - native_rect.left) / scale)
+        height = round((native_rect.bottom - native_rect.top) / scale)
+        return left, top, max(1, width), max(1, height)

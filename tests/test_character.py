@@ -7,6 +7,7 @@ from PySide6.QtCore import QEventLoop, QPoint, QTimer
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
+from character.animations import MotionState, Orientation
 from character.appearance import Appearance
 from character.character import CharacterWidget
 from character.expressions import Expression
@@ -117,6 +118,19 @@ class CharacterWidgetTests(unittest.TestCase):
             sprites.append(character.render_sprite())
             character.close()
         self.assertEqual(len({sprite.cacheKey() for sprite in sprites}), 3)
+
+    def test_motion_and_orientation_use_separate_character_poses(self) -> None:
+        character = CharacterWidget()
+        character.set_motion(MotionState.CLIMBING)
+        climbing = character.render_sprite()
+        character.set_motion(MotionState.HANGING)
+        hanging = character.render_sprite()
+        character.set_orientation(Orientation.BACK)
+        back = character.render_sprite()
+
+        self.assertNotEqual(climbing, hanging)
+        self.assertNotEqual(hanging, back)
+        character.close()
 
 
 if __name__ == "__main__":

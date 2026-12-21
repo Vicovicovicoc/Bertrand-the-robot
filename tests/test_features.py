@@ -1,7 +1,9 @@
+import ctypes
 import os
 import sys
 import tempfile
 import unittest
+from ctypes import wintypes
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -15,13 +17,15 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton, QWidget
 from app.window import MainWindow
 from app.settings import AppSettings, SettingsStore
 from app.settings_dialog import SettingsDialog
-from character.animations import AnimationState
+from character.animations import AnimationState, MotionState
+from character.behavior import BehaviorAction, BehaviorContext, BehaviorEngine
 from character.appearance import Appearance
 from character.character import CharacterWidget
 from character.expressions import Expression, expression_for_application
 from character.physics import DesktopBody
 from chat.input_window import CompanionInputWindow
 from chat.basic_responses import BasicResponseRouter
+from chat.behavior_intent import extract_intent, visible_response
 from chat.conversation import Conversation
 from chat.local_ai import ChatWorker, LocalAI
 from chat.personality import FALLBACK_REMARKS
@@ -122,6 +126,19 @@ class FeatureTests(unittest.TestCase):
         conversation.clear()
         self.assertFalse(conversation.is_active)
 
+    def test_personality_profile_changes_only_the_system_instruction(self) -> None:
+        conversation = Conversation()
+        conversation.add("user", "Salut")
+
+        calm = conversation.for_generation(personality_profile="calm")
+        playful = conversation.for_generation(personality_profile="playful")
+
+        self.assertIn("calme et douce", calm[0]["content"])
+        self.assertIn("enjouée", playful[0]["content"])
+        self.assertEqual(calm[1], playful[1])
+        with self.assertRaises(ValueError):
+            conversation.for_generation(personality_profile="unknown")
+
     def test_basic_questions_get_local_answers_without_a_model(self) -> None:
         router = BasicResponseRouter()
         moment = datetime(2026, 12, 19, 16, 8)
@@ -151,20 +168,28 @@ class FeatureTests(unittest.TestCase):
 
     def test_settings_dialog_returns_selected_values(self) -> None:
         dialog = SettingsDialog(AppSettings())
+        self.assertLessEqual(dialog.width(), 800)
+        self.assertLessEqual(dialog.height(), 650)
         dialog.theme_choice.setCurrentIndex(dialog.theme_choice.findData("neon"))
         dialog.interval.setValue(15)
         dialog.ai_enabled.setChecked(False)
+        dialog.autonomous_walking.setChecked(False)
+        dialog.autonomous_jumping.setChecked(False)
         dialog.behavior_profile.setCurrentIndex(
             dialog.behavior_profile.findData("playful")
         )
         dialog.movement_speed.setValue(90)
+        dialog.interaction_interval.setValue(7)
         dialog.idle_sleep_minutes.setValue(12)
         values = dialog.values()
         self.assertEqual(values.theme, "neon")
         self.assertEqual(values.spontaneous_interval_minutes, 15)
         self.assertFalse(values.ai_enabled)
+        self.assertFalse(values.autonomous_walking)
+        self.assertFalse(values.autonomous_jumping)
         self.assertEqual(values.behavior_profile, "playful")
         self.assertEqual(values.movement_speed, 90)
+        self.assertEqual(values.interaction_interval_minutes, 7)
         self.assertEqual(values.idle_sleep_minutes, 12)
         dialog.close()
 
@@ -189,8 +214,8 @@ class FeatureTests(unittest.TestCase):
                 self.assertTrue(
                     window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
                 )
-                self.assertEqual(window.size().width(), 150)
-                self.assertEqual(window.size().height(), 170)
+                self.assertEqual(window.size().width(), 120)
+                self.assertEqual(window.size().height(), 132)
                 self.assertIsNone(window._input_window.parent())
                 self.assertIsNotNone(window._input_window.message_input)
 
@@ -199,9 +224,57 @@ class FeatureTests(unittest.TestCase):
                     window.character.animation.expression,
                     Expression.DANCE,
                 )
+
+                window._settings.character_scale = 140
+                window._apply_preferences()
+                self.assertEqual(window.size().width(), 156)
+                self.assertEqual(window.size().height(), 172)
             finally:
                 window.close()
                 self.app.setOrganizationName(original_organization)
+
+    def test_native_hit_test_passes_through_only_transparent_pixels(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            autonomous_enabled=False,
+            cursor_reactions=False,
+            window_reactions=False,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            window._reload_external_settings = Mock()
+            window.show()
+            self.app.processEvents()
+            native_message = wintypes.MSG()
+            native_message.message = 0x0084
+
+            transparent_point = window.character.mapToGlobal(QPoint(0, 0))
+            with (
+                patch("app.window.sys.platform", "win32"),
+                patch("app.window.QCursor.pos", return_value=transparent_point),
+            ):
+                transparent_result = window.nativeEvent(
+                    b"windows_generic_MSG",
+                    ctypes.addressof(native_message),
+                )
+            self.assertEqual(transparent_result, (True, -1))
+
+            opaque_point = window.character.mapToGlobal(
+                window.character.sprite_geometry().center()
+            )
+            with (
+                patch("app.window.sys.platform", "win32"),
+                patch("app.window.QCursor.pos", return_value=opaque_point),
+                patch("app.window.QMainWindow.nativeEvent", return_value=(False, 0)),
+            ):
+                opaque_result = window.nativeEvent(
+                    b"windows_generic_MSG",
+                    ctypes.addressof(native_message),
+                )
+            self.assertFalse(opaque_result[0])
+        finally:
+            window.close()
 
     def test_input_window_hides_without_closing_its_owner(self) -> None:
         input_window = CompanionInputWindow()
@@ -220,6 +293,165 @@ class FeatureTests(unittest.TestCase):
         self.assertTrue(body.grounded)
         self.assertEqual(body.y, 80)
         self.assertEqual(body.velocity_y, 0)
+
+    def test_body_walks_jumps_lands_and_recovers(self) -> None:
+        platform = QRect(0, 80, 200, 10)
+        body = DesktopBody(
+            x=40,
+            y=60,
+            width=20,
+            height=20,
+            grounded=True,
+        )
+
+        self.assertTrue(body.walk(1, 100))
+        body.step(0.05, QRect(0, 0, 200, 200), (platform,))
+        self.assertEqual(body.motion, MotionState.WALKING)
+        self.assertGreater(body.x, 40)
+
+        self.assertTrue(body.jump())
+        self.assertEqual(body.motion, MotionState.JUMPING)
+        states = []
+        for _ in range(30):
+            body.step(0.05, QRect(0, 0, 200, 200), (platform,))
+            states.append(body.motion)
+        self.assertTrue(body.grounded)
+        self.assertIn(MotionState.LANDING, states)
+        self.assertIn(MotionState.RECOVERING, states)
+
+    def test_body_can_hang_swing_and_climb_to_a_window_edge(self) -> None:
+        surface = QRect(50, 100, 100, 12)
+        body = DesktopBody(x=20, y=60, width=20, height=20)
+
+        self.assertTrue(body.hang(surface, -1))
+        self.assertEqual(body.motion, MotionState.HANGING)
+        self.assertTrue(body.swing())
+        for _ in range(14):
+            body.step(0.05, QRect(0, 0, 200, 200), (surface,))
+        self.assertEqual(body.motion, MotionState.HANGING)
+
+        self.assertTrue(body.climb())
+        for _ in range(14):
+            body.step(0.05, QRect(0, 0, 200, 200), (surface,))
+        self.assertEqual(body.motion, MotionState.RECOVERING)
+        self.assertTrue(body.grounded)
+        self.assertEqual(body.y, surface.top() - body.height)
+
+    def test_body_catches_a_window_edge_when_enabled(self) -> None:
+        body = DesktopBody(x=23, y=78, width=20, height=20, velocity_y=400)
+        surface = QRect(50, 100, 100, 10)
+
+        body.step(0.05, QRect(0, 0, 200, 200), (surface,), allow_hang=True)
+
+        self.assertEqual(body.motion, MotionState.HANGING)
+        self.assertFalse(body.grounded)
+
+    def test_autonomous_behavior_avoids_recent_repetition(self) -> None:
+        engine = BehaviorEngine()
+        enabled = {
+            BehaviorAction.WALK,
+            BehaviorAction.RUN,
+            BehaviorAction.JUMP,
+            BehaviorAction.LOOK_AROUND,
+        }
+        context = BehaviorContext(grounded=True)
+
+        first = engine.choose("normal", context, enabled)
+        second = engine.choose("normal", context, enabled)
+
+        self.assertNotEqual(first, second)
+
+    def test_autonomous_hanging_behavior_only_selects_safe_recovery(self) -> None:
+        engine = BehaviorEngine()
+
+        action = engine.choose(
+            "playful",
+            BehaviorContext(grounded=False, hanging=True),
+            {BehaviorAction.CLIMB, BehaviorAction.SWING},
+        )
+
+        self.assertIn(action, {BehaviorAction.CLIMB, BehaviorAction.SWING})
+
+    def test_ai_intent_marker_is_hidden_and_restricted_to_allowlisted_actions(self) -> None:
+        message = "On fait un petit saut ! [[BERTRAND_INTENT:jump]]"
+        self.assertEqual(visible_response(message), "On fait un petit saut !")
+        self.assertEqual(
+            extract_intent(message),
+            ("On fait un petit saut !", BehaviorAction.JUMP),
+        )
+        self.assertEqual(
+            extract_intent("D'accord. [[BERTRAND_INTENT:close_window]]"),
+            ("D'accord.", None),
+        )
+        self.assertIsNone(
+            BehaviorEngine().accept_suggestion(
+                "jump",
+                "normal",
+                BehaviorContext(grounded=False),
+                {BehaviorAction.JUMP},
+            )
+        )
+
+    def test_ai_suggested_action_is_ignored_when_autonomy_is_disabled(self) -> None:
+        settings = AppSettings(
+            autonomous_enabled=False,
+            application_reactions=False,
+            cursor_reactions=False,
+            window_reactions=False,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            window._body.grounded = True
+            window._apply_behavior_suggestion(BehaviorAction.JUMP)
+            self.assertEqual(window._body.motion, MotionState.IDLE)
+        finally:
+            window.close()
+
+    def test_allowed_ai_suggestion_passes_through_the_behavior_controller(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            cursor_reactions=False,
+            window_reactions=False,
+            autonomous_enabled=True,
+            autonomous_jumping=True,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            window._body.grounded = True
+            window._worker_mode = "user"
+            window._worker_result = (
+                "Je tente un petit saut ! [[BERTRAND_INTENT:jump]]"
+            )
+            window._finish_worker()
+
+            self.assertEqual(window._body.motion, MotionState.JUMPING)
+            self.assertEqual(
+                window._conversation.for_generation()[-1]["content"],
+                "Je tente un petit saut !",
+            )
+        finally:
+            window.close()
+
+    def test_window_motion_near_companion_triggers_a_visual_reaction(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            autonomous_enabled=False,
+            cursor_reactions=False,
+            window_reactions=True,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            target = window.frameGeometry().adjusted(-20, -20, 20, 20)
+            window._on_windows_changed((target,))
+            self.assertEqual(
+                window.character.animation.expression,
+                Expression.CURIOUS,
+            )
+        finally:
+            window.close()
 
     def test_dragged_desktop_body_is_not_moved_by_physics(self) -> None:
         body = DesktopBody(
@@ -284,6 +516,11 @@ class FeatureTests(unittest.TestCase):
                 theme="neon",
                 silent=True,
                 autonomous_enabled=False,
+                autonomous_walking=False,
+                autonomous_running=True,
+                autonomous_jumping=False,
+                autonomous_climbing=True,
+                interaction_interval_minutes=7,
                 cursor_reactions=False,
                 window_reactions=True,
                 movement_speed=95,
@@ -301,6 +538,11 @@ class FeatureTests(unittest.TestCase):
             self.assertEqual(restored.theme, "neon")
             self.assertTrue(restored.silent)
             self.assertFalse(restored.autonomous_enabled)
+            self.assertFalse(restored.autonomous_walking)
+            self.assertTrue(restored.autonomous_running)
+            self.assertFalse(restored.autonomous_jumping)
+            self.assertTrue(restored.autonomous_climbing)
+            self.assertEqual(restored.interaction_interval_minutes, 7)
             self.assertFalse(restored.cursor_reactions)
             self.assertTrue(restored.window_reactions)
             self.assertEqual(restored.movement_speed, 95)
@@ -455,6 +697,12 @@ class FeatureTests(unittest.TestCase):
         character = CharacterWidget(parent=owner)
         character.resize(320, 320)
         bubble = SpeechBubble(owner)
+        self.assertTrue(
+            bubble.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+        self.assertTrue(
+            bubble._fit_message("mot " * 120, 120, 40).endswith("…")
+        )
         bubble.show_message("Bonjour !", character, streaming=True)
         self.assertEqual(bubble._label.text(), "Bonjour !")
         bubble.finish_stream()

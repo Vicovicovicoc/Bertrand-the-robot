@@ -1,12 +1,23 @@
 import ctypes
+import math
 import os
 import sys
 import random
 import time
 from ctypes import wintypes
 
-from PySide6.QtCore import QEvent, QSettings, QTimer, Qt, QPoint, QObject
-from PySide6.QtGui import QGuiApplication
+from character.behavior import BehaviorAction, BehaviorContext, BehaviorEngine
+from PySide6.QtCore import (
+    QEvent,
+    QSettings,
+    QTimer,
+    Qt,
+    QPoint,
+    QObject,
+    QRect,
+    QSize,
+)
+from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -21,9 +32,11 @@ from PySide6.QtWidgets import (
 from app.launcher import launch_settings
 from app.settings import SettingsStore
 from app.themes import theme_stylesheet, themed_appearance
+from character.animations import MotionState, Orientation
 from character.character import CharacterWidget
 from character.expressions import Expression, expression_for_application
 from chat.basic_responses import BasicResponseRouter
+from chat.behavior_intent import extract_intent, visible_response
 from chat.conversation import Conversation
 from chat.input_window import CompanionInputWindow
 from chat.local_ai import ChatWorker, LocalAI
@@ -45,6 +58,7 @@ class MainWindow(QMainWindow):
         self._settings = self._settings_store.load()
         self._conversation = Conversation()
         self._basic_responses = BasicResponseRouter()
+        self._behavior_engine = BehaviorEngine()
         self._backend = LocalAI(self._settings.model_path)
         self._remark_pool = RemarkPool()
         self._queued_messages: list[str] = []
@@ -60,7 +74,11 @@ class MainWindow(QMainWindow):
         self._drag_offset = QPoint()
         self._last_drag_position: QPoint | None = None
         self._drag_start_position: QPoint | None = None
+        self._drag_was_grounded = False
+        self._drag_previous_motion = MotionState.IDLE
         self._last_drag_time = 0.0
+        self._last_window_reaction = 0.0
+        self._last_walk_direction = 0
         self._body = DesktopBody(width=150, height=170)
         self._physics_clock = time.monotonic()
         self._input_window = CompanionInputWindow()
@@ -76,9 +94,9 @@ class MainWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setMinimumSize(150, 170)
-        self.setMaximumSize(150, 170)
-        self.resize(150, 170)
+        self.setMinimumSize(120, 132)
+        self.setMaximumSize(120, 132)
+        self.resize(120, 132)
 
         self._build_ui()
         self.speech_bubble = SpeechBubble(self)
@@ -113,7 +131,7 @@ class MainWindow(QMainWindow):
             self._settings_refresh_timer.start()
 
         self.character.installEventFilter(self)
-        self._place_at_screen_edge()
+        self._restore_or_place()
         self._body.set_position(self.x(), self.y())
 
     def _build_ui(self) -> None:
@@ -142,11 +160,25 @@ class MainWindow(QMainWindow):
         self.character.set_appearance(appearance)
         self.character.set_animation_speed(self._settings.animation_speed / 100)
         self.character.set_brightness(self._settings.brightness / 100)
-        self.character.set_character_scale(self._settings.character_scale / 100)
+        self.character.set_character_scale(1.0)
+        self._resize_for_character_scale()
         self.setStyleSheet(
             "QMainWindow, QWidget#mainContainer { background: transparent; }"
         )
         self.setWindowTitle(self._settings.appearance.name)
+
+    def _resize_for_character_scale(self) -> None:
+        pixel_scale = max(
+            2,
+            min(4, round(3 * self._settings.character_scale / 100)),
+        )
+        size = QSize(36 * pixel_scale + 12, 40 * pixel_scale + 12)
+        center = self.frameGeometry().center()
+        self.setMinimumSize(size)
+        self.setMaximumSize(size)
+        self.resize(size)
+        if self.isVisible():
+            self.move(center.x() - size.width() // 2, center.y() - size.height() // 2)
 
     def _open_settings(self) -> None:
         try:
@@ -192,6 +224,35 @@ class MainWindow(QMainWindow):
         area = screen.availableGeometry()
         self.move(area.right() - self.width() + 1, area.bottom() - self.height() + 1)
 
+    def _restore_or_place(self) -> None:
+        saved = QSettings().value("window/geometry_v2")
+        if not saved or not self.restoreGeometry(saved):
+            self._place_at_screen_edge()
+            return
+
+        center = self.frameGeometry().center()
+        screen = QGuiApplication.screenAt(center)
+        if screen is None:
+            screens = QGuiApplication.screens()
+            screen = max(
+                screens,
+                key=lambda candidate: candidate.availableGeometry().intersected(
+                    self.frameGeometry()
+                ).width()
+                * candidate.availableGeometry().intersected(
+                    self.frameGeometry()
+                ).height(),
+                default=None,
+            )
+        if screen is None:
+            self._place_at_screen_edge()
+            return
+
+        area = screen.availableGeometry()
+        x = min(max(area.left(), self.x()), area.right() - self.width() + 1)
+        y = min(max(area.top(), self.y()), area.bottom() - self.height() + 1)
+        self.move(x, y)
+
     def _configure_desktop_behaviors(self) -> None:
         if sys.platform != "win32":
             self._desktop_monitor.stop()
@@ -204,11 +265,18 @@ class MainWindow(QMainWindow):
             self._desktop_monitor.start()
         else:
             self._desktop_monitor.stop()
+        if not self._settings.window_reactions:
+            self._platforms = ()
         self._physics_timer.start()
         if self._settings.autonomous_enabled:
             self._schedule_autonomy()
         else:
             self._autonomy_timer.stop()
+            self._walk_timer.stop()
+            self._body.stop()
+            if self._body.motion in {MotionState.HANGING, MotionState.SWINGING}:
+                self._body.release()
+            self.character.set_motion(self._body.motion)
 
     def _on_cursor_moved(self, position: QPoint) -> None:
         if not self._settings.cursor_reactions or self._body.dragging:
@@ -219,9 +287,12 @@ class MainWindow(QMainWindow):
         dx = local.x() - center.x()
         dy = local.y() - center.y()
         if dx * dx + dy * dy <= 180 * 180:
-            self.character.look_towards(-1 if dx < -5 else 1 if dx > 5 else 0)
+            self.character.look_towards(
+                -1 if dx < -5 else 1 if dx > 5 else 0,
+                -1 if dy < -5 else 1 if dy > 5 else 0,
+            )
         else:
-            self.character.look_towards(0)
+            self.character.look_towards(0, 0)
 
     def _check_system_idle(self) -> None:
         idle = system_idle_seconds()
@@ -238,6 +309,11 @@ class MainWindow(QMainWindow):
             and idle >= self._settings.idle_sleep_minutes * 60
         ):
             self.character.sleep()
+            self._body.velocity_x = 0.0
+            self._body.velocity_y = 0.0
+            self._body.grounded = False
+            self._body.motion = MotionState.IDLE
+            self.character.set_motion(MotionState.IDLE)
             self.speech_bubble.hide_immediately()
             self._scheduler.stop()
             self._autonomy_timer.stop()
@@ -245,18 +321,49 @@ class MainWindow(QMainWindow):
 
     def _on_windows_changed(self, rectangles: object) -> None:
         if self._settings.window_reactions and isinstance(rectangles, tuple):
+            previous = self._platforms
             self._platforms = rectangles
+            now = time.monotonic()
+            if (
+                rectangles != previous
+                and now - self._last_window_reaction >= 4.0
+                and not self.character.is_sleeping
+                and self._worker is None
+                and self._window_change_is_nearby(rectangles)
+            ):
+                self._last_window_reaction = now
+                self.character.set_expression(Expression.CURIOUS)
+                QTimer.singleShot(1500, self._return_to_rest)
         else:
             self._platforms = ()
 
+    def _window_change_is_nearby(self, rectangles: tuple) -> bool:
+        character_rect = self.frameGeometry()
+        for rectangle in rectangles:
+            if not isinstance(rectangle, QRect):
+                continue
+            if rectangle.adjusted(-180, -180, 180, 180).intersects(character_rect):
+                return True
+        return False
+
     def _screen_bounds(self):
-        screens = QGuiApplication.screens()
-        if not screens:
+        screen_areas = self._screen_areas()
+        if not screen_areas:
             return self.geometry()
-        bounds = screens[0].geometry()
-        for screen in screens[1:]:
-            bounds = bounds.united(screen.geometry())
+        bounds = screen_areas[0]
+        for area in screen_areas[1:]:
+            bounds = bounds.united(area)
         return bounds
+
+    def _screen_areas(self) -> tuple:
+        return tuple(screen.availableGeometry() for screen in QGuiApplication.screens())
+
+    def _physics_platforms(self) -> tuple:
+        screen_floors = tuple(
+            QRect(area.left(), area.bottom() + 1, area.width(), 1)
+            for area in self._screen_areas()
+        )
+        return self._platforms + screen_floors
 
     def _physics_step(self) -> None:
         now = time.monotonic()
@@ -264,13 +371,56 @@ class MainWindow(QMainWindow):
         self._physics_clock = now
         if self.character.is_sleeping:
             return
+        previous_motion = self._body.motion
         self._body.width = self.width()
         self._body.height = self.height()
-        self._body.set_position(self.x(), self.y())
-        self._body.step(elapsed, self._screen_bounds(), self._platforms)
+        if not self._body.dragging:
+            self._body.set_position(self.x(), self.y())
+        self._body.step(
+            elapsed,
+            self._screen_bounds(),
+            self._physics_platforms(),
+            self._screen_areas(),
+            allow_hang=(
+                self._settings.autonomous_enabled
+                and self._settings.autonomous_climbing
+            ),
+        )
         target = QPoint(round(self._body.x), round(self._body.y))
         if target != self.pos():
             self.move(target)
+        self.character.set_motion(self._body.motion)
+        if self._body.motion in {MotionState.WALKING, MotionState.RUNNING}:
+            self.character.set_facing_left(self._body.velocity_x < 0)
+        elif self._body.motion == MotionState.IDLE:
+            self.character.set_orientation(Orientation.FRONT)
+        if self._body.motion in {MotionState.WALKING, MotionState.RUNNING}:
+            direction = -1 if self._body.velocity_x < 0 else 1
+            if self._body.approaching_edge(
+                self._physics_platforms(),
+                direction,
+            ):
+                self._body.stop()
+                self.character.set_expression(Expression.CURIOUS)
+                self.character.look_towards(direction, 1)
+                QTimer.singleShot(800, self._decide_at_edge)
+        if previous_motion != self._body.motion and self._body.motion == MotionState.HANGING:
+            self.character.set_expression(Expression.SURPRISED)
+            self._autonomy_timer.start(900)
+
+    def _decide_at_edge(self) -> None:
+        if self.character.is_sleeping or not self._body.grounded:
+            return
+        if (
+            self._settings.autonomous_enabled
+            and self._settings.behavior_profile == "playful"
+            and random.random() < 0.4
+        ):
+            self._body.jump(500.0)
+        else:
+            self.character.set_orientation(Orientation.THREE_QUARTER)
+            QTimer.singleShot(1000, self._return_to_rest)
+            self._schedule_autonomy()
 
     def _schedule_autonomy(self) -> None:
         if (
@@ -279,29 +429,79 @@ class MainWindow(QMainWindow):
             and not self.character.is_sleeping
             and not self._body.dragging
         ):
-            profile_factor = {"calm": 2.0, "normal": 1.0, "playful": 0.55}
-            delay = int(random.randint(4500, 9000) * profile_factor[self._settings.behavior_profile])
+            profile_factor = {"calm": 1.8, "normal": 1.0, "playful": 0.55}
+            mean_interval = self._settings.interaction_interval_minutes * 60_000
+            variation = random.uniform(0.7, 1.3)
+            delay = int(
+                mean_interval
+                * variation
+                * profile_factor[self._settings.behavior_profile]
+            )
             self._autonomy_timer.start(delay)
 
     def _autonomous_action(self) -> None:
         if not self._settings.autonomous_enabled or self.character.is_sleeping or self._body.dragging:
             return
-        if self._body.grounded and random.random() < 0.7:
-            direction = random.choice((-1, 1))
-            self._body.velocity_x = direction * self._settings.movement_speed
-            duration = random.randint(500, 1800)
-            self._walk_timer.start(duration)
-            if self._settings.behavior_profile == "playful" and random.random() < 0.25:
-                self._body.velocity_y = -520.0
-                self._body.grounded = False
+        action = self._behavior_engine.choose(
+            self._settings.behavior_profile,
+            BehaviorContext(
+                grounded=self._body.grounded,
+                hanging=self._body.motion == MotionState.HANGING,
+            ),
+            self._enabled_behavior_actions(),
+        )
+        self._execute_behavior_action(action)
+
+    def _enabled_behavior_actions(self) -> set[BehaviorAction]:
+        enabled = {BehaviorAction.LOOK_AROUND}
+        if self._settings.autonomous_walking:
+            enabled.add(BehaviorAction.WALK)
+        if self._settings.autonomous_running:
+            enabled.add(BehaviorAction.RUN)
+        if self._settings.autonomous_jumping:
+            enabled.add(BehaviorAction.JUMP)
+        if self._settings.autonomous_climbing:
+            enabled.update((BehaviorAction.CLIMB, BehaviorAction.SWING))
+        return enabled
+
+    def _execute_behavior_action(self, action: BehaviorAction) -> None:
+        if action in {BehaviorAction.WALK, BehaviorAction.RUN}:
+            directions = (-1, 1)
+            if self._last_walk_direction in directions:
+                directions = (-self._last_walk_direction,)
+            direction = random.choice(directions)
+            self._last_walk_direction = direction
+            started = (
+                self._body.run(direction, self._settings.movement_speed)
+                if action == BehaviorAction.RUN
+                else self._body.walk(direction, self._settings.movement_speed)
+            )
+            if started:
+                self._walk_timer.start(random.randint(650, 2000))
+        elif action == BehaviorAction.JUMP:
+            if self._body.jump():
                 self.character.set_expression(Expression.SURPRISED)
-        elif random.random() < 0.4:
-            self.character.set_expression(random.choice((Expression.CURIOUS, Expression.HAPPY)))
-            QTimer.singleShot(1300, self._return_to_rest)
-        self._schedule_autonomy()
+        elif action == BehaviorAction.CLIMB:
+            self._body.climb()
+        elif action == BehaviorAction.SWING:
+            self._body.swing()
+        elif action == BehaviorAction.LOOK_AROUND:
+            self.character.set_orientation(
+                random.choice((Orientation.THREE_QUARTER, Orientation.BACK))
+            )
+            self.character.set_expression(
+                random.choice((Expression.CURIOUS, Expression.HAPPY))
+            )
+            QTimer.singleShot(
+                1300,
+                self._return_to_rest,
+            )
+        if self._settings.autonomous_enabled:
+            self._schedule_autonomy()
 
     def _stop_walking(self) -> None:
-        self._body.velocity_x = 0.0
+        self._body.stop()
+        self.character.set_motion(self._body.motion)
 
     def _configure_scheduler(self) -> None:
         enabled = (
@@ -350,6 +550,11 @@ class MainWindow(QMainWindow):
             self._configure_desktop_behaviors()
         else:
             self.character.sleep()
+            self._body.velocity_x = 0.0
+            self._body.velocity_y = 0.0
+            self._body.grounded = False
+            self._body.motion = MotionState.IDLE
+            self.character.set_motion(MotionState.IDLE)
             self.speech_bubble.hide_immediately()
             self._scheduler.stop()
             self._autonomy_timer.stop()
@@ -411,7 +616,9 @@ class MainWindow(QMainWindow):
             return
 
         self._start_worker(
-            self._conversation.for_generation(),
+            self._conversation.for_generation(
+                personality_profile=self._settings.behavior_profile,
+            ),
             mode="user",
         )
 
@@ -437,7 +644,7 @@ class MainWindow(QMainWindow):
 
     def _receive_token(self, token: str) -> None:
         self._partial_response += token
-        self._show_bubble(self._partial_response, streaming=True)
+        self._show_bubble(visible_response(self._partial_response), streaming=True)
 
     def _receive_result(self, response: str) -> None:
         self._worker_result = response
@@ -465,9 +672,15 @@ class MainWindow(QMainWindow):
             self.speech_bubble.hide_immediately()
             self._return_to_rest()
         elif result:
-            self._conversation.add("assistant", result)
-            self.speech_bubble.finish_stream()
-            self.character.set_expression(self._expression_for_reply(result))
+            response, suggested_action = extract_intent(result)
+            if response:
+                self._conversation.add("assistant", response)
+                self._show_bubble(response, streaming=False)
+                self.character.set_expression(self._expression_for_reply(response))
+            else:
+                self.speech_bubble.hide_immediately()
+            if suggested_action is not None:
+                self._apply_behavior_suggestion(suggested_action)
             QTimer.singleShot(3500, self._return_to_rest)
         elif error:
             if mode == "user":
@@ -490,6 +703,25 @@ class MainWindow(QMainWindow):
         self.status_label.setText("Prêt")
         self._configure_scheduler()
         self._process_queued_message()
+
+    def _apply_behavior_suggestion(self, suggestion: BehaviorAction) -> None:
+        if (
+            not self._settings.autonomous_enabled
+            or self.character.is_sleeping
+            or self._body.dragging
+        ):
+            return
+        action = self._behavior_engine.accept_suggestion(
+            suggestion,
+            self._settings.behavior_profile,
+            BehaviorContext(
+                grounded=self._body.grounded,
+                hanging=self._body.motion == MotionState.HANGING,
+            ),
+            self._enabled_behavior_actions(),
+        )
+        if action is not None:
+            self._execute_behavior_action(action)
 
     def _process_queued_message(self) -> None:
         if self._worker is None and self._queued_messages and not self._closing_pending:
@@ -528,7 +760,10 @@ class MainWindow(QMainWindow):
                     f"{self._active_executable}. Tu peux y faire allusion sans supposer "
                     "ce que l'utilisateur y consulte."
                 )
-            messages = self._conversation.for_generation(prompt)
+            messages = self._conversation.for_generation(
+                prompt,
+                personality_profile=self._settings.behavior_profile,
+            )
             self._start_worker(messages, mode="spontaneous")
             return
         self._show_bubble(self._remark_pool.next(), streaming=False)
@@ -551,6 +786,14 @@ class MainWindow(QMainWindow):
     def _return_to_rest(self) -> None:
         if not self.character.is_sleeping and self._worker is None:
             self.character.set_expression(self._expression_for_active_application())
+            if self._body.motion not in {
+                MotionState.WALKING,
+                MotionState.RUNNING,
+                MotionState.HANGING,
+                MotionState.SWINGING,
+                MotionState.CLIMBING,
+            }:
+                self.character.set_orientation(Orientation.FRONT)
 
     def _reload_external_settings(self) -> None:
         try:
@@ -562,6 +805,12 @@ class MainWindow(QMainWindow):
             return
 
         self._settings = updated
+        if (
+            (not updated.autonomous_enabled or not updated.autonomous_climbing)
+            and self._body.motion in {MotionState.HANGING, MotionState.SWINGING}
+            and not self._body.dragging
+        ):
+            self._body.release()
         self._backend = LocalAI(updated.model_path)
         if (
             self._worker is not None
@@ -594,10 +843,10 @@ class MainWindow(QMainWindow):
                     return True
                 if event.button() == Qt.MouseButton.LeftButton:
                     position = event.globalPosition().toPoint()
-                    self._body.dragging = True
+                    self._drag_was_grounded = self._body.grounded
+                    self._drag_previous_motion = self._body.motion
+                    self._body.begin_drag()
                     self.character.set_dragged(True)
-                    self._body.velocity_x = 0.0
-                    self._body.velocity_y = 0.0
                     self._drag_offset = position - self.frameGeometry().topLeft()
                     self._last_drag_position = position
                     self._drag_start_position = position
@@ -619,6 +868,8 @@ class MainWindow(QMainWindow):
                     )
                     if abs(self._body.velocity_x) > 30:
                         self.character.set_facing_left(self._body.velocity_x < 0)
+                    if math.hypot(self._body.velocity_x, self._body.velocity_y) > 650:
+                        self.character.set_expression(Expression.SURPRISED)
                 self._last_drag_position = position
                 self._last_drag_time = time.monotonic()
                 self.move(target)
@@ -634,11 +885,18 @@ class MainWindow(QMainWindow):
                 )
                 self._body.dragging = False
                 self.character.set_dragged(False)
-                self._body.grounded = False
                 self._drag_start_position = None
-                if not dragged:
+                if dragged:
+                    self._body.release()
+                else:
+                    self._body.grounded = self._drag_was_grounded
+                    self._body.velocity_x = 0.0
+                    self._body.velocity_y = 0.0
+                    self._body.motion = self._drag_previous_motion
                     self.character.set_expression(Expression.SURPRISED)
                     QTimer.singleShot(900, self._return_to_rest)
+                self.character.set_motion(self._body.motion)
+                self._drag_was_grounded = False
                 self._schedule_autonomy()
                 event.accept()
                 return True
@@ -650,11 +908,7 @@ class MainWindow(QMainWindow):
                 int(message), ctypes.POINTER(wintypes.MSG)
             ).contents
             if native_message.message == 0x0084:
-                packed = int(native_message.lParam)
-                screen_point = QPoint(
-                    ctypes.c_short(packed & 0xFFFF).value,
-                    ctypes.c_short((packed >> 16) & 0xFFFF).value,
-                )
+                screen_point = QCursor.pos()
                 local_window_point = self.mapFromGlobal(screen_point)
                 local_character_point = self.character.mapFrom(self, local_window_point)
                 if not self.character.contains_character_point(local_character_point):

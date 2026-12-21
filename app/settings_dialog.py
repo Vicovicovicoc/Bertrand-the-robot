@@ -33,6 +33,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Réglages de Bertrand")
         self.setMinimumSize(470, 560)
+        self.resize(760, 600)
         self._initial = deepcopy(settings)
 
         layout = QVBoxLayout(self)
@@ -72,9 +73,7 @@ class SettingsDialog(QDialog):
         form.addRow("Vitesse des animations", self.speed)
         form.addRow("Luminosité", self.brightness)
 
-        self.reactions = QCheckBox(
-            "Adapter l'expression à l'application active", tab
-        )
+        self.reactions = QCheckBox("Réagir à l'application active", tab)
         self.reactions.setChecked(self._initial.application_reactions)
         self.reactions.setToolTip(
             "Seul le nom de l'exécutable est consulté. "
@@ -92,15 +91,36 @@ class SettingsDialog(QDialog):
         self.reaction_rules.setPlaceholderText(
             "code.exe = focused\nchrome.exe = curious"
         )
-        form.addRow("Associations (exécutable = expression)", self.reaction_rules)
+        form.addRow("Règles de réaction", self.reaction_rules)
         return tab
 
     def _build_behavior_tab(self) -> QWidget:
         tab = QWidget(self)
         form = QFormLayout(tab)
-        self.autonomous = QCheckBox("Bertrand peut se déplacer seul", tab)
+        self.autonomous = QCheckBox("Déplacement autonome", tab)
         self.autonomous.setChecked(self._initial.autonomous_enabled)
         form.addRow("Autonomie", self.autonomous)
+
+        self.autonomous_walking = QCheckBox("Marche", tab)
+        self.autonomous_walking.setChecked(self._initial.autonomous_walking)
+        form.addRow("Marche autonome", self.autonomous_walking)
+        self.autonomous_running = QCheckBox("Course", tab)
+        self.autonomous_running.setChecked(self._initial.autonomous_running)
+        form.addRow("Course autonome", self.autonomous_running)
+        self.autonomous_jumping = QCheckBox("Sauts", tab)
+        self.autonomous_jumping.setChecked(self._initial.autonomous_jumping)
+        form.addRow("Sauts autonomes", self.autonomous_jumping)
+        self.autonomous_climbing = QCheckBox("Accrochage et escalade", tab)
+        self.autonomous_climbing.setChecked(self._initial.autonomous_climbing)
+        form.addRow("Accrochage autonome", self.autonomous_climbing)
+
+        self.interaction_interval = self._spin(
+            1, 60, self._initial.interaction_interval_minutes, " min"
+        )
+        self.interaction_interval.setToolTip(
+            "Délai moyen entre deux petites initiatives de Bertrand."
+        )
+        form.addRow("Fréquence des comportements", self.interaction_interval)
 
         self.cursor_reactions = QCheckBox(
             "Regarder et réagir au curseur", tab
@@ -109,9 +129,13 @@ class SettingsDialog(QDialog):
         form.addRow("Curseur", self.cursor_reactions)
 
         self.window_reactions = QCheckBox(
-            "Observer les fenêtres visibles (position uniquement)", tab
+            "Réactions aux fenêtres", tab
         )
         self.window_reactions.setChecked(self._initial.window_reactions)
+        self.window_reactions.setToolTip(
+            "Bertrand observe uniquement la position des fenêtres visibles, "
+            "jamais leur titre ni leur contenu."
+        )
         form.addRow("Fenêtres", self.window_reactions)
 
         self.movement_speed = self._spin(
@@ -131,9 +155,7 @@ class SettingsDialog(QDialog):
         )
         form.addRow("Personnalité comportementale", self.behavior_profile)
 
-        self.idle_sleep = QCheckBox(
-            "S'endormir après une période d'inactivité", tab
-        )
+        self.idle_sleep = QCheckBox("Sommeil après inactivité", tab)
         self.idle_sleep.setChecked(self._initial.idle_sleep_enabled)
         form.addRow("Sommeil automatique", self.idle_sleep)
         self.idle_sleep_minutes = self._spin(
@@ -147,13 +169,14 @@ class SettingsDialog(QDialog):
             tab,
         )
         privacy.setWordWrap(True)
+        privacy.setMaximumWidth(420)
         form.addRow(privacy)
         return tab
 
     def _build_ai_tab(self) -> QWidget:
         tab = QWidget(self)
         form = QFormLayout(tab)
-        self.ai_enabled = QCheckBox("Activer la réponse par IA locale", tab)
+        self.ai_enabled = QCheckBox("Utiliser l'IA locale", tab)
         self.ai_enabled.setChecked(self._initial.ai_enabled)
         form.addRow("IA locale", self.ai_enabled)
 
@@ -173,16 +196,17 @@ class SettingsDialog(QDialog):
             tab,
         )
         note.setWordWrap(True)
+        note.setMaximumWidth(420)
         form.addRow(note)
 
-        self.spontaneous = QCheckBox("Autoriser Bertrand à prendre l'initiative", tab)
+        self.spontaneous = QCheckBox("Messages spontanés", tab)
         self.spontaneous.setChecked(self._initial.spontaneous_enabled)
         form.addRow("Messages spontanés", self.spontaneous)
         self.interval = self._spin(
             1, 60, self._initial.spontaneous_interval_minutes, " min"
         )
         form.addRow("Fréquence moyenne", self.interval)
-        self.silent = QCheckBox("Mode silencieux (aucun message spontané)", tab)
+        self.silent = QCheckBox("Mode silencieux", tab)
         self.silent.setChecked(self._initial.silent)
         form.addRow("Silence", self.silent)
         return tab
@@ -198,9 +222,7 @@ class SettingsDialog(QDialog):
         folder_row.addWidget(browse_folder)
         form.addRow("Dossier des personnages", folder_row)
 
-        self.autostart = QCheckBox(
-            "Lancer Bertrand à l'ouverture de session Windows", tab
-        )
+        self.autostart = QCheckBox("Démarrer avec Windows", tab)
         self.autostart.setChecked(self._initial.autostart)
         form.addRow("Démarrage", self.autostart)
         return tab
@@ -246,6 +268,11 @@ class SettingsDialog(QDialog):
         values.brightness = self.brightness.value()
         values.application_reactions = self.reactions.isChecked()
         values.autonomous_enabled = self.autonomous.isChecked()
+        values.autonomous_walking = self.autonomous_walking.isChecked()
+        values.autonomous_running = self.autonomous_running.isChecked()
+        values.autonomous_jumping = self.autonomous_jumping.isChecked()
+        values.autonomous_climbing = self.autonomous_climbing.isChecked()
+        values.interaction_interval_minutes = self.interaction_interval.value()
         values.cursor_reactions = self.cursor_reactions.isChecked()
         values.window_reactions = self.window_reactions.isChecked()
         values.movement_speed = self.movement_speed.value()

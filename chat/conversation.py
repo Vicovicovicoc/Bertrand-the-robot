@@ -1,6 +1,6 @@
 from collections import deque
 
-from chat.personality import SYSTEM_PROMPT
+from chat.personality import PROFILE_PROMPTS, SYSTEM_PROMPT
 
 
 class Conversation:
@@ -20,8 +20,18 @@ class Conversation:
         if trimmed:
             self._messages.append({"role": role, "content": trimmed[:1200]})
 
-    def for_generation(self, extra_user_message: str | None = None) -> list[dict[str, str]]:
-        result = [{"role": "system", "content": SYSTEM_PROMPT}]
+    def for_generation(
+        self,
+        extra_user_message: str | None = None,
+        personality_profile: str = "normal",
+    ) -> list[dict[str, str]]:
+        profile_prompt = PROFILE_PROMPTS.get(personality_profile)
+        if profile_prompt is None:
+            raise ValueError(f"Profil de personnalité inconnu : {personality_profile}")
+        system_prompt = SYSTEM_PROMPT
+        if profile_prompt:
+            system_prompt += "\n" + profile_prompt
+        result = [{"role": "system", "content": system_prompt}]
         result.extend(dict(message) for message in self._messages)
         if extra_user_message:
             result.append({"role": "user", "content": extra_user_message[:500]})

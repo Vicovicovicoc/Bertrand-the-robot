@@ -1,5 +1,5 @@
-from PySide6.QtCore import QPoint, QPropertyAnimation, QTimer, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPolygon
+from PySide6.QtCore import QPoint, QPropertyAnimation, QRect, QTimer, Qt
+from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QPainter, QPolygon
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -19,6 +19,7 @@ class SpeechBubble(QFrame):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._label = QLabel(self)
         self._label.setWordWrap(True)
         self._label.setMaximumWidth(300)
@@ -43,6 +44,21 @@ class SpeechBubble(QFrame):
         message = text.strip()[:500]
         if not message:
             return
+        screen = QGuiApplication.screenAt(anchor.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            maximum_width = max(1, min(300, available.width() - 16))
+            maximum_height = max(1, min(400, available.height() - 16))
+            self.setMaximumSize(maximum_width, maximum_height)
+            self._label.setMaximumWidth(maximum_width - 24)
+            self._label.setMaximumHeight(maximum_height - 24)
+            message = self._fit_message(
+                message,
+                maximum_width - 24,
+                maximum_height - 24,
+            )
         was_visible = self.isVisible()
         self._hide_timer.stop()
         self._fade.stop()
@@ -60,6 +76,25 @@ class SpeechBubble(QFrame):
             self._fade.start()
         if not streaming:
             self.finish_stream()
+
+    def _fit_message(self, text: str, width: int, height: int) -> str:
+        metrics = QFontMetrics(self._label.font())
+        bounds = QRect(0, 0, max(1, width), max(1, height))
+        if metrics.boundingRect(
+            bounds,
+            int(Qt.TextFlag.TextWordWrap),
+            text,
+        ).height() <= height:
+            return text
+
+        words = text.split()
+        while words and metrics.boundingRect(
+            bounds,
+            int(Qt.TextFlag.TextWordWrap),
+            " ".join(words) + "…",
+        ).height() > height:
+            words.pop()
+        return " ".join(words).rstrip() + "…"
 
     def finish_stream(self) -> None:
         if not self.isVisible():

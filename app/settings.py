@@ -30,6 +30,11 @@ class AppSettings:
     brightness: int = 100
     application_reactions: bool = True
     autonomous_enabled: bool = True
+    autonomous_walking: bool = True
+    autonomous_running: bool = True
+    autonomous_jumping: bool = True
+    autonomous_climbing: bool = True
+    interaction_interval_minutes: int = 1
     cursor_reactions: bool = True
     window_reactions: bool = True
     movement_speed: int = 70
@@ -129,6 +134,13 @@ class SettingsStore:
             brightness=self._bounded_int("brightness", 100, 30, 140),
             application_reactions=self._bool("application_reactions", True),
             autonomous_enabled=self._bool("autonomous_enabled", True),
+            autonomous_walking=self._bool("autonomous_walking", True),
+            autonomous_running=self._bool("autonomous_running", True),
+            autonomous_jumping=self._bool("autonomous_jumping", True),
+            autonomous_climbing=self._bool("autonomous_climbing", True),
+            interaction_interval_minutes=self._bounded_int(
+                "interaction_interval_minutes", 1, 1, 60
+            ),
             cursor_reactions=self._bool("cursor_reactions", True),
             window_reactions=self._bool("window_reactions", True),
             movement_speed=self._bounded_int("movement_speed", 70, 20, 160),
@@ -157,6 +169,8 @@ class SettingsStore:
             raise ValueError(f"Thème inconnu : {values.theme}")
         if not 20 <= values.movement_speed <= 160:
             raise ValueError("La vitesse de déplacement doit rester entre 20 et 160 px/s.")
+        if not 1 <= values.interaction_interval_minutes <= 60:
+            raise ValueError("L'intervalle de comportement doit rester entre 1 et 60 minutes.")
         if not 1 <= values.idle_sleep_minutes <= 120:
             raise ValueError("La veille automatique doit être comprise entre 1 et 120 minutes.")
         if values.behavior_profile not in {"calm", "normal", "playful"}:
@@ -177,6 +191,13 @@ class SettingsStore:
         self._settings.setValue("brightness", values.brightness)
         self._settings.setValue("application_reactions", values.application_reactions)
         self._settings.setValue("autonomous_enabled", values.autonomous_enabled)
+        self._settings.setValue("autonomous_walking", values.autonomous_walking)
+        self._settings.setValue("autonomous_running", values.autonomous_running)
+        self._settings.setValue("autonomous_jumping", values.autonomous_jumping)
+        self._settings.setValue("autonomous_climbing", values.autonomous_climbing)
+        self._settings.setValue(
+            "interaction_interval_minutes", values.interaction_interval_minutes
+        )
         self._settings.setValue("cursor_reactions", values.cursor_reactions)
         self._settings.setValue("window_reactions", values.window_reactions)
         self._settings.setValue("movement_speed", values.movement_speed)
