@@ -89,7 +89,7 @@ class ActiveApplicationMonitor(QObject):
         if executable is not None:
             executable = executable.casefold()
         if executable in self._IGNORED_EXECUTABLES:
-            executable = None
+            return
         if executable != self._last_application:
             self._last_application = executable
             self.application_changed.emit(executable)

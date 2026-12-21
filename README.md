@@ -44,11 +44,12 @@ et les modules Qt non utilisés ne sont pas nécessaires.
 - Réactions configurables par nom d'exécutable actif (par exemple
   `code.exe = focused`); activées par défaut et désactivables dans les réglages.
   Seul le nom du processus est interrogé. Bertrand et ses outils sont exclus de
-  la détection pour éviter que sa propre fenêtre annule une réaction. À la
-  première ouverture après cette mise à jour, les anciens réglages sont migrés
-  vers l'activation des réactions; tu peux ensuite les désactiver. Les
-  éditeurs courants, navigateurs, lecteurs musicaux et plusieurs jeux ont des
-  expressions animées dédiées.
+  la détection; passer sur la fenêtre de Bertrand ne réinitialise plus la
+  dernière application externe suivie. À la première ouverture après cette
+  mise à jour, les anciens réglages sont migrés vers l'activation des réactions;
+  tu peux ensuite les désactiver. Les éditeurs, suites bureautiques, terminaux,
+  navigateurs, applications de discussion, lecteurs musicaux et plusieurs jeux
+  ont des expressions dédiées.
 - Champ de message minimal et bulle BD temporaire; aucune liste ou archive
   visible de conversations. Le contexte IA reste en mémoire et peut être effacé.
 - Petite fenêtre Windows classique, déplaçable depuis sa barre de titre et
@@ -77,7 +78,7 @@ Pour activer la génération :
 2. Fournis toi-même un modèle GGUF compatible avec llama.cpp (Qwen3-0.6B
    quantifié 4 bits est un candidat léger).
 3. Dans **Réglages → Compagnon**, active l'IA et sélectionne le fichier `.gguf`.
-4. Si tu utilises les exécutables, lance `.\build_windows.ps1` après
+4. Si tu utilises les exécutables, lance `.\build_windows.cmd` après
    l'installation du moteur. PyInstaller inclut alors explicitement `llama_cpp`
    dans `Bertrand.exe`; installer le moteur dans un autre Python ou après la
    compilation ne suffit pas. `BertrandParametres.exe` n'a pas besoin du moteur.
@@ -103,7 +104,7 @@ fourni.
 PyInstaller est séparé des dépendances normales. Depuis PowerShell :
 
 ```powershell
-.\build_windows.ps1
+.\build_windows.cmd
 ```
 
 Les résultats sont `dist\release\Bertrand.exe` et
@@ -116,6 +117,12 @@ rechargés lorsque Bertrand reprend le focus. Le moteur `llama-cpp-python` doit
 signale explicitement si l'exécutable sera compilé sans le moteur. Le premier
 lancement peut prendre quelques secondes pendant l'extraction temporaire des
 fichiers PyInstaller.
+
+La roue CPU actuellement proposée peut utiliser des instructions que certains
+processeurs ne prennent pas en charge. Sur la machine de développement (Celeron
+N4500), llama.cpp renvoie `0xc000001d`; l'IA locale ne peut donc pas être
+confirmée fonctionnelle sur ce processeur, même si le moteur est inclus dans
+l'exécutable. Les réponses hors ligne restent disponibles.
 
 ## Données et vie privée
 

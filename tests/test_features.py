@@ -243,14 +243,16 @@ class FeatureTests(unittest.TestCase):
                 "Code.exe",
                 "Code.exe",
                 "BertrandParametres.exe",
+                "unknown.exe",
             ],
         ):
             monitor._check()
             monitor._check()
             monitor._check()
             monitor._check()
+            monitor._check()
 
-        self.assertEqual(changes, ["code.exe", None])
+        self.assertEqual(changes, ["code.exe", "unknown.exe"])
         self.assertEqual(monitor._timer.interval(), 750)
         monitor.stop()
 
@@ -287,7 +289,31 @@ class FeatureTests(unittest.TestCase):
             expression_for_application("RobloxPlayerBeta.exe"),
             Expression.GAMER,
         )
+        self.assertEqual(
+            expression_for_application("Discord.exe"),
+            Expression.CURIOUS,
+        )
+        self.assertEqual(
+            expression_for_application("WindowsTerminal.exe"),
+            Expression.FOCUSED,
+        )
+        self.assertEqual(
+            expression_for_application("League of Legends.exe"),
+            Expression.GAMER,
+        )
         self.assertIsNone(expression_for_application("unknown.exe"))
+
+    def test_saved_reaction_rules_are_normalized_to_casefolded_names(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "settings.ini")
+            store = SettingsStore(QSettings(path, QSettings.Format.IniFormat))
+            store.save(
+                AppSettings(
+                    reaction_rules={"CODE.EXE": "focused"},
+                    data_directory=directory,
+                )
+            )
+            self.assertEqual(store.load().reaction_rules, {"code.exe": "focused"})
 
     def test_remark_pool_does_not_repeat_until_pool_is_exhausted(self) -> None:
         pool = RemarkPool()

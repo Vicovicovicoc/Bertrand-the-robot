@@ -105,6 +105,11 @@ class SettingsStore:
             )
         ):
             raise RuntimeError("Les règles de réactions enregistrées sont invalides.")
+        if reaction_rules is not None:
+            reaction_rules = {
+                executable.casefold(): expression
+                for executable, expression in reaction_rules.items()
+            }
 
         defaults = AppSettings()
         theme = str(self._settings.value("theme", defaults.theme))
