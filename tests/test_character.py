@@ -105,6 +105,19 @@ class CharacterWidgetTests(unittest.TestCase):
                 self.assertNotEqual(before, after)
                 character.close()
 
+    def test_new_emotions_render_as_distinct_pixel_faces(self) -> None:
+        sprites = []
+        for expression in (
+            Expression.CONFUSED,
+            Expression.ANGRY,
+            Expression.TIRED,
+        ):
+            character = CharacterWidget()
+            character.set_expression(expression)
+            sprites.append(character.render_sprite())
+            character.close()
+        self.assertEqual(len({sprite.cacheKey() for sprite in sprites}), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

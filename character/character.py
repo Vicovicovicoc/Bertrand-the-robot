@@ -30,6 +30,8 @@ class CharacterWidget(QWidget):
         self._sleep_phase = 0
         self._antenna_sway = 0
         self._app_animation_frame = 0
+        self._being_dragged = False
+        self._facing_left = False
         self._idle_gesture: str | None = None
         self._gesture_ticks = 0
         self._brightness = 1.0
@@ -83,6 +85,27 @@ class CharacterWidget(QWidget):
             self._gesture_ticks = 0
         self.update()
 
+    def look_towards(self, horizontal_direction: int) -> None:
+        self._gaze = max(-1, min(1, horizontal_direction))
+        self.update()
+
+    def set_dragged(self, dragged: bool) -> None:
+        self._being_dragged = dragged
+        self.update()
+
+    def set_facing_left(self, facing_left: bool) -> None:
+        if self._facing_left != facing_left:
+            self._facing_left = facing_left
+            self.update()
+
+    def contains_character_point(self, position) -> bool:
+        geometry = self.sprite_geometry()
+        if not geometry.contains(position):
+            return False
+        x = (position.x() - geometry.left()) * self.GRID_SIZE // geometry.width()
+        y = (position.y() - geometry.top()) * self.GRID_SIZE // geometry.height()
+        return self.render_sprite().pixelColor(x, y).alpha() > 0
+
     def sleep(self) -> None:
         self.animation.sleep()
         self._blink_timer.stop()
@@ -115,6 +138,8 @@ class CharacterWidget(QWidget):
         self._draw_robot(painter, brightness)
         self._draw_pixel_overrides(painter, self.appearance, brightness)
         painter.end()
+        if self._facing_left:
+            sprite = sprite.mirrored(True, False)
         return sprite
 
     def sprite_geometry(self) -> QRect:
@@ -224,9 +249,16 @@ class CharacterWidget(QWidget):
             block(25, 6, 2, 2, appearance.cheek_color)
             block(24, 6, 1, 2, appearance.trim_color)
 
-        block(10, 23, 2, 1, appearance.trim_color)
-        block(15, 23, 2, 1, appearance.trim_color)
-        block(20, 23, 2, 1, appearance.trim_color)
+        if self._being_dragged:
+            swing = self._app_animation_frame % 4
+            block(1, 7 + swing % 2, 3, 5, appearance.trim_color)
+            block(28, 7 + (swing + 2) % 2, 3, 5, appearance.trim_color)
+            block(10, 23 + swing % 2, 2, 3, appearance.trim_color)
+            block(20, 23 + (swing + 1) % 2, 2, 3, appearance.trim_color)
+        else:
+            block(10, 23, 2, 1, appearance.trim_color)
+            block(15, 23, 2, 1, appearance.trim_color)
+            block(20, 23, 2, 1, appearance.trim_color)
 
         if self._idle_gesture == "sparkle" and self._gesture_ticks % 2:
             block(3, 8, 1, 1, appearance.eye_color)
@@ -290,6 +322,21 @@ class CharacterWidget(QWidget):
             block(11, 12, 3, 5, appearance.eye_color)
             block(18, 13, 3, 4, appearance.eye_color)
             block(11, 11, 3, 1, appearance.trim_color)
+        elif expression == Expression.CONFUSED:
+            block(11 + self._gaze, 13, 3, 4, appearance.eye_color)
+            block(18 - self._gaze, 14, 3, 3, appearance.eye_color)
+            block(10, 11, 4, 1, appearance.trim_color)
+            block(19, 12, 3, 1, appearance.trim_color)
+        elif expression == Expression.ANGRY:
+            block(11, 14, 4, 2, appearance.eye_color)
+            block(18, 14, 4, 2, appearance.eye_color)
+            block(10, 12, 5, 1, appearance.trim_color)
+            block(18, 12, 5, 1, appearance.trim_color)
+        elif expression == Expression.TIRED:
+            block(11, 14, 4, 2, appearance.eye_color)
+            block(18, 14, 4, 2, appearance.eye_color)
+            block(10, 13, 5, 1, appearance.trim_color)
+            block(18, 13, 5, 1, appearance.trim_color)
         elif self._blink:
             block(11, 14, 4, 1, appearance.eye_color)
             block(18, 14, 4, 1, appearance.eye_color)
@@ -323,6 +370,13 @@ class CharacterWidget(QWidget):
             block(14, 19, 4, 1, appearance.eye_color)
             block(14, 18, 1, 1, appearance.eye_color)
             block(17, 18, 1, 1, appearance.eye_color)
+        elif expression == Expression.ANGRY:
+            block(14, 18, 4, 1, appearance.eye_color)
+            block(14, 19, 1, 1, appearance.eye_color)
+            block(17, 19, 1, 1, appearance.eye_color)
+        elif expression in {Expression.CONFUSED, Expression.TIRED}:
+            block(14, 18, 3, 1, appearance.eye_color)
+            block(17, 17, 1, 1, appearance.eye_color)
         elif expression == Expression.THINKING:
             block(14, 18, 4, 1, appearance.eye_color)
             block(17, 17, 1, 1, appearance.eye_color)

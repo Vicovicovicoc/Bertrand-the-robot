@@ -1,7 +1,7 @@
 # Bertrand Desktop
 
 Bertrand est un compagnon de bureau Windows en pixel art. L'application reste
-locale : elle ne lit ni le contenu des fenêtres, ni les frappes clavier et
+locale : elle ne lit ni le contenu des fenêtres ni les frappes clavier, et
 n'envoie pas les conversations à un service distant.
 
 ## Installation
@@ -32,7 +32,7 @@ et les modules Qt non utilisés ne sont pas nécessaires.
 - Robot pixel art redimensionné sans lissage, clignements doubles, regard,
   balancement d'antenne, petits bonds, scintillements et salut de la main.
 - Expressions de repos, joie, surprise, tristesse, curiosité, réflexion,
-  sommeil/réveil, concentration, jeu et danse.
+  confusion, colère, fatigue, sommeil/réveil, concentration, jeu et danse.
 - Personnalisation rapide de la tête, des yeux, de la bouche, des joues, des
   couleurs et accessoires, avec aperçu immédiat.
 - Éditeur 32 × 32 avec crayon, gomme, palette, annuler/rétablir et aperçu.
@@ -52,9 +52,22 @@ et les modules Qt non utilisés ne sont pas nécessaires.
   ont des expressions dédiées.
 - Champ de message minimal et bulle BD temporaire; aucune liste ou archive
   visible de conversations. Le contexte IA reste en mémoire et peut être effacé.
-- Petite fenêtre Windows classique, déplaçable depuis sa barre de titre et
-  redimensionnable; elle n'affiche que le personnage et le champ de texte
-  (Entrée pour envoyer). La bulle de parole s'affiche au-dessus du personnage.
+- Le compagnon est une fenêtre Windows flottante sans bordure, translucide,
+  toujours au premier plan et sans prise de focus clavier. Les zones pixels
+  réellement transparentes renvoient les clics aux fenêtres dessous; le robot
+  reste saisissable et déplaçable à la souris.
+- Le champ de conversation et le bouton Envoyer sont dans un petit panneau
+  indépendant ouvert depuis le menu clic droit du robot. Fermer ce panneau le
+  masque sans fermer Bertrand. La bulle suit le robot et se replace dans les
+  limites de l'écran.
+- Un moteur physique léger gère la gravité, le sol des écrans, les bords et les
+  surfaces supérieures des fenêtres visibles. Bertrand peut marcher seul,
+  regarder le curseur, sursauter lorsqu'on le touche, être attrapé puis retomber.
+  Le profil Farceur peut aussi déclencher de petits sauts.
+- Bertrand peut s'endormir après une période d'inactivité réglable et se réveiller
+  quand Windows détecte une nouvelle activité. Les options Comportement règlent
+  autonomie, curseur, observation des fenêtres, vitesse, sommeil et profils
+  Calme/Normal/Farceur.
 - En veille, Bertrand dort dans un lit pixel art avec des « Z » qui flottent.
 - Paramètres et personnalisation dans une application séparée; les menus ont
   des bordures nettes et carrées façon pixel art.
@@ -124,14 +137,30 @@ N4500), llama.cpp renvoie `0xc000001d`; l'IA locale ne peut donc pas être
 confirmée fonctionnelle sur ce processeur, même si le moteur est inclus dans
 l'exécutable. Les réponses hors ligne restent disponibles.
 
+## V2 — portée de cette première étape
+
+Cette branche met en place le compagnon flottant, la saisie séparée, le
+déplacement/drag, la gravité, les collisions simples avec le sol et les bords
+supérieurs des fenêtres, ainsi que l'observation du curseur et des rectangles
+de fenêtres visibles. La physique et les réactions sont gérées par le programme
+et ne dépendent pas de l'IA.
+
+Les animations de profil/dos, l'escalade, l'accrochage aux rebords, la suspension
+et le balancement sous le curseur, la récupération après une chute, l'évitement
+actif des fenêtres qui se déplacent et une validation multi-écrans/DPI restent
+à développer. Le clic traversant est activé pour les pixels transparents par le
+hit-test natif Windows; il doit encore être validé sur différentes configurations
+de moniteurs et de mise à l'échelle.
+
 ## Données et vie privée
 
 - Les paramètres sont enregistrés via `QSettings` dans le profil Windows.
 - Les personnages sont des fichiers JSON versionnés dans le dossier local configurable.
 - Le contexte de discussion n'est pas écrit sur disque.
 - La détection d'application utilise l'API Windows pour demander uniquement le
-  chemin de l'exécutable au premier plan; elle ne lit pas le titre ni le contenu
-  de sa fenêtre. Les réactions peuvent être désactivées.
+  chemin de l'exécutable au premier plan. La détection des fenêtres visibles
+  conserve leurs rectangles, sans lire titre, contenu ou frappes. Bertrand ne
+  clique, ne tape, ne ferme et ne déplace aucune fenêtre à ta place.
 - Le mode silencieux coupe les remarques spontanées; le bouton sommeil les
   suspend aussi.
 
@@ -143,16 +172,17 @@ $env:QT_QPA_PLATFORM = "offscreen"
 ```
 
 Les tests couvrent le rendu pixel, les expressions sommeil/réveil, les profils,
-les réglages, l'éditeur, la bulle, la mémoire limitée, les remarques et le
-chemin d'erreur asynchrone quand le modèle local est absent.
+les réglages de comportement, le drag et la physique, la veille/réactivation,
+le panneau de saisie indépendant, le clic traversant simulé, l'éditeur, la
+bulle, la mémoire limitée, les remarques et les erreurs de l'IA locale.
 
 ## Organisation
 
 - `app/` : démarrage, fenêtre, réglages, thèmes et lancement Windows
-- `character/` : apparence portable, expressions, animations et rendu
+- `character/` : apparence portable, expressions, animations, rendu et physique 2D
 - `customization/` : profils, personnalisation rapide et éditeur pixel
 - `chat/` : bulle, contexte éphémère, remarques et adaptateur llama.cpp
-- `integrations/` : détection Windows limitée à l'application active
+- `integrations/` : détection Windows de l'application active, du curseur et des rectangles de fenêtres
 - `tests/` : tests unitaires et tests Qt hors écran
 
 macOS et la communication série vers un ESP32-S3 ne sont pas développés dans

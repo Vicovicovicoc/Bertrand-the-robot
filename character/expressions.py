@@ -13,6 +13,9 @@ class Expression(str, Enum):
     FOCUSED = "focused"
     GAMER = "gamer"
     DANCE = "dance"
+    CONFUSED = "confused"
+    ANGRY = "angry"
+    TIRED = "tired"
 
 
 def expression_for_application(executable: str) -> Expression | None:

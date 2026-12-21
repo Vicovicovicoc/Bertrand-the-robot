@@ -38,6 +38,7 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         tabs = QTabWidget(self)
         tabs.addTab(self._build_appearance_tab(), "Apparence")
+        tabs.addTab(self._build_behavior_tab(), "Comportement")
         tabs.addTab(self._build_ai_tab(), "Compagnon")
         tabs.addTab(self._build_system_tab(), "Système")
         layout.addWidget(tabs)
@@ -92,6 +93,61 @@ class SettingsDialog(QDialog):
             "code.exe = focused\nchrome.exe = curious"
         )
         form.addRow("Associations (exécutable = expression)", self.reaction_rules)
+        return tab
+
+    def _build_behavior_tab(self) -> QWidget:
+        tab = QWidget(self)
+        form = QFormLayout(tab)
+        self.autonomous = QCheckBox("Bertrand peut se déplacer seul", tab)
+        self.autonomous.setChecked(self._initial.autonomous_enabled)
+        form.addRow("Autonomie", self.autonomous)
+
+        self.cursor_reactions = QCheckBox(
+            "Regarder et réagir au curseur", tab
+        )
+        self.cursor_reactions.setChecked(self._initial.cursor_reactions)
+        form.addRow("Curseur", self.cursor_reactions)
+
+        self.window_reactions = QCheckBox(
+            "Observer les fenêtres visibles (position uniquement)", tab
+        )
+        self.window_reactions.setChecked(self._initial.window_reactions)
+        form.addRow("Fenêtres", self.window_reactions)
+
+        self.movement_speed = self._spin(
+            20, 160, self._initial.movement_speed, " px/s"
+        )
+        form.addRow("Vitesse de marche", self.movement_speed)
+
+        self.behavior_profile = QComboBox(tab)
+        for value, label in (
+            ("calm", "Calme"),
+            ("normal", "Normal"),
+            ("playful", "Farceur"),
+        ):
+            self.behavior_profile.addItem(label, value)
+        self.behavior_profile.setCurrentIndex(
+            max(0, self.behavior_profile.findData(self._initial.behavior_profile))
+        )
+        form.addRow("Personnalité comportementale", self.behavior_profile)
+
+        self.idle_sleep = QCheckBox(
+            "S'endormir après une période d'inactivité", tab
+        )
+        self.idle_sleep.setChecked(self._initial.idle_sleep_enabled)
+        form.addRow("Sommeil automatique", self.idle_sleep)
+        self.idle_sleep_minutes = self._spin(
+            1, 120, self._initial.idle_sleep_minutes, " min"
+        )
+        form.addRow("Délai avant sommeil", self.idle_sleep_minutes)
+
+        privacy = QLabel(
+            "Bertrand n'agit pas sur les fenêtres : il ne lit que leur position "
+            "et ne clique, tape, ferme ou déplace rien à ta place.",
+            tab,
+        )
+        privacy.setWordWrap(True)
+        form.addRow(privacy)
         return tab
 
     def _build_ai_tab(self) -> QWidget:
@@ -189,6 +245,13 @@ class SettingsDialog(QDialog):
         values.animation_speed = self.speed.value()
         values.brightness = self.brightness.value()
         values.application_reactions = self.reactions.isChecked()
+        values.autonomous_enabled = self.autonomous.isChecked()
+        values.cursor_reactions = self.cursor_reactions.isChecked()
+        values.window_reactions = self.window_reactions.isChecked()
+        values.movement_speed = self.movement_speed.value()
+        values.behavior_profile = str(self.behavior_profile.currentData())
+        values.idle_sleep_enabled = self.idle_sleep.isChecked()
+        values.idle_sleep_minutes = self.idle_sleep_minutes.value()
         values.reaction_rules = self._parse_reaction_rules(
             self.reaction_rules.toPlainText()
         )

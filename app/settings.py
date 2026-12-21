@@ -29,6 +29,13 @@ class AppSettings:
     animation_speed: int = 100
     brightness: int = 100
     application_reactions: bool = True
+    autonomous_enabled: bool = True
+    cursor_reactions: bool = True
+    window_reactions: bool = True
+    movement_speed: int = 70
+    behavior_profile: str = "normal"
+    idle_sleep_enabled: bool = True
+    idle_sleep_minutes: int = 5
     reaction_rules: dict[str, str] = field(
         default_factory=lambda: {
             "code.exe": "focused",
@@ -121,6 +128,13 @@ class SettingsStore:
             animation_speed=self._bounded_int("animation_speed", 100, 50, 200),
             brightness=self._bounded_int("brightness", 100, 30, 140),
             application_reactions=self._bool("application_reactions", True),
+            autonomous_enabled=self._bool("autonomous_enabled", True),
+            cursor_reactions=self._bool("cursor_reactions", True),
+            window_reactions=self._bool("window_reactions", True),
+            movement_speed=self._bounded_int("movement_speed", 70, 20, 160),
+            behavior_profile=self._behavior_profile(),
+            idle_sleep_enabled=self._bool("idle_sleep_enabled", True),
+            idle_sleep_minutes=self._bounded_int("idle_sleep_minutes", 5, 1, 120),
             reaction_rules=(
                 reaction_rules if reaction_rules is not None else defaults.reaction_rules
             ),
@@ -141,6 +155,12 @@ class SettingsStore:
     def save(self, values: AppSettings) -> None:
         if values.theme not in {"pastel", "monochrome", "neon", "custom"}:
             raise ValueError(f"Thème inconnu : {values.theme}")
+        if not 20 <= values.movement_speed <= 160:
+            raise ValueError("La vitesse de déplacement doit rester entre 20 et 160 px/s.")
+        if not 1 <= values.idle_sleep_minutes <= 120:
+            raise ValueError("La veille automatique doit être comprise entre 1 et 120 minutes.")
+        if values.behavior_profile not in {"calm", "normal", "playful"}:
+            raise ValueError(f"Profil de comportement inconnu : {values.behavior_profile}")
         values.appearance.validate()
         supported_expressions = {expression.value for expression in Expression}
         if any(
@@ -156,6 +176,13 @@ class SettingsStore:
         self._settings.setValue("animation_speed", values.animation_speed)
         self._settings.setValue("brightness", values.brightness)
         self._settings.setValue("application_reactions", values.application_reactions)
+        self._settings.setValue("autonomous_enabled", values.autonomous_enabled)
+        self._settings.setValue("cursor_reactions", values.cursor_reactions)
+        self._settings.setValue("window_reactions", values.window_reactions)
+        self._settings.setValue("movement_speed", values.movement_speed)
+        self._settings.setValue("behavior_profile", values.behavior_profile)
+        self._settings.setValue("idle_sleep_enabled", values.idle_sleep_enabled)
+        self._settings.setValue("idle_sleep_minutes", values.idle_sleep_minutes)
         self._settings.setValue(
             "application_reactions_version",
             self.APPLICATION_REACTIONS_VERSION,
@@ -203,3 +230,9 @@ class SettingsStore:
             if value in {0, 1}:
                 return value == 1
         raise RuntimeError(f"Réglage booléen invalide : {key}.")
+
+    def _behavior_profile(self) -> str:
+        profile = str(self._settings.value("behavior_profile", "normal"))
+        if profile not in {"calm", "normal", "playful"}:
+            raise RuntimeError(f"Profil de comportement inconnu : {profile}")
+        return profile

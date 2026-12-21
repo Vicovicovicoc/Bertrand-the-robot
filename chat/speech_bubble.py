@@ -1,5 +1,5 @@
 from PySide6.QtCore import QPoint, QPropertyAnimation, QTimer, Qt
-from PySide6.QtGui import QColor, QPainter, QPolygon
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPolygon
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -102,11 +102,18 @@ class SpeechBubble(QFrame):
         )
         x = center.x() - self.width() // 2
         y = center.y() - self.height() - 8
-        screen = self._anchor.screen()
+        screen = QGuiApplication.screenAt(center)
+        if screen is None:
+            screen = self._anchor.screen()
         if screen is not None:
             available = screen.availableGeometry()
+            if y < available.top():
+                y = center.y() + sprite.height() + 8
             x = max(available.left(), min(x, available.right() - self.width()))
-            y = max(available.top(), y)
+            y = max(
+                available.top(),
+                min(y, available.bottom() - self.height() + 1),
+            )
         self.move(x, y)
 
     def _fade_out(self) -> None:

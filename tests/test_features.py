@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEventLoop, QSettings, QTimer, Qt
+from PySide6.QtCore import QEventLoop, QPoint, QRect, QSettings, QTimer, Qt
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton, QWidget
 
 from app.window import MainWindow
@@ -18,6 +19,8 @@ from character.animations import AnimationState
 from character.appearance import Appearance
 from character.character import CharacterWidget
 from character.expressions import Expression, expression_for_application
+from character.physics import DesktopBody
+from chat.input_window import CompanionInputWindow
 from chat.basic_responses import BasicResponseRouter
 from chat.conversation import Conversation
 from chat.local_ai import ChatWorker, LocalAI
@@ -28,6 +31,7 @@ from customization.pixel_editor import PixelEditorDialog
 from customization.profiles import ProfileStore
 from customization.quick_customizer import QuickCustomizerDialog
 from integrations.active_application import ActiveApplicationMonitor
+from integrations.desktop_environment import DesktopEnvironmentMonitor
 
 
 class FeatureTests(unittest.TestCase):
@@ -150,13 +154,21 @@ class FeatureTests(unittest.TestCase):
         dialog.theme_choice.setCurrentIndex(dialog.theme_choice.findData("neon"))
         dialog.interval.setValue(15)
         dialog.ai_enabled.setChecked(False)
+        dialog.behavior_profile.setCurrentIndex(
+            dialog.behavior_profile.findData("playful")
+        )
+        dialog.movement_speed.setValue(90)
+        dialog.idle_sleep_minutes.setValue(12)
         values = dialog.values()
         self.assertEqual(values.theme, "neon")
         self.assertEqual(values.spontaneous_interval_minutes, 15)
         self.assertFalse(values.ai_enabled)
+        self.assertEqual(values.behavior_profile, "playful")
+        self.assertEqual(values.movement_speed, 90)
+        self.assertEqual(values.idle_sleep_minutes, 12)
         dialog.close()
 
-    def test_companion_window_only_shows_character_and_message_input(self) -> None:
+    def test_companion_window_is_transparent_and_chat_is_separate(self) -> None:
         original_organization = self.app.organizationName()
         self.app.setOrganizationName("Bertrand Test Suite")
         with patch(
@@ -166,19 +178,21 @@ class FeatureTests(unittest.TestCase):
             window = MainWindow()
             try:
                 self.assertIsNotNone(window.character)
-                self.assertEqual(len(window.findChildren(QLineEdit)), 1)
+                self.assertEqual(window.findChildren(QLineEdit), [])
                 self.assertEqual(window.findChildren(QPushButton), [])
-                self.assertFalse(
+                self.assertTrue(
                     window.windowFlags() & Qt.WindowType.FramelessWindowHint
                 )
-                self.assertEqual(window.windowType(), Qt.WindowType.Window)
-                self.assertLess(window.minimumWidth(), 240)
-                self.assertLess(window.minimumHeight(), 320)
-                self.assertLessEqual(window.width(), 320)
-                self.assertLessEqual(window.height(), 400)
-                window.resize(310, 370)
-                self.assertEqual(window.size().width(), 310)
-                self.assertEqual(window.size().height(), 370)
+                self.assertTrue(
+                    window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+                )
+                self.assertTrue(
+                    window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+                )
+                self.assertEqual(window.size().width(), 150)
+                self.assertEqual(window.size().height(), 170)
+                self.assertIsNone(window._input_window.parent())
+                self.assertIsNotNone(window._input_window.message_input)
 
                 window._on_active_application_changed("Spotify.exe")
                 self.assertEqual(
@@ -189,6 +203,79 @@ class FeatureTests(unittest.TestCase):
                 window.close()
                 self.app.setOrganizationName(original_organization)
 
+    def test_input_window_hides_without_closing_its_owner(self) -> None:
+        input_window = CompanionInputWindow()
+        input_window.show()
+        self.app.processEvents()
+        event = QCloseEvent()
+        input_window.closeEvent(event)
+        self.assertFalse(event.isAccepted())
+        self.assertFalse(input_window.isVisible())
+        input_window.deleteLater()
+
+    def test_desktop_physics_applies_gravity_and_lands_on_platforms(self) -> None:
+        body = DesktopBody(x=50, y=75, width=20, height=20, velocity_y=300)
+        platform = QRect(0, 100, 200, 10)
+        body.step(0.05, QRect(0, 0, 200, 200), (platform,))
+        self.assertTrue(body.grounded)
+        self.assertEqual(body.y, 80)
+        self.assertEqual(body.velocity_y, 0)
+
+    def test_dragged_desktop_body_is_not_moved_by_physics(self) -> None:
+        body = DesktopBody(
+            x=40,
+            y=30,
+            width=20,
+            height=20,
+            velocity_y=100,
+            dragging=True,
+        )
+        body.step(0.05, QRect(0, 0, 200, 200))
+        self.assertEqual((body.x, body.y), (40, 30))
+        self.assertEqual(body.velocity_y, 100)
+
+    def test_desktop_companion_sleeps_and_wakes_on_system_activity(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            autonomous_enabled=False,
+            cursor_reactions=False,
+            window_reactions=False,
+            idle_sleep_enabled=True,
+            idle_sleep_minutes=5,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            with patch("app.window.system_idle_seconds", return_value=301):
+                window._check_system_idle()
+            self.assertTrue(window.character.is_sleeping)
+            with patch("app.window.system_idle_seconds", return_value=1):
+                window._check_system_idle()
+            self.assertFalse(window.character.is_sleeping)
+        finally:
+            window.close()
+
+    def test_desktop_monitor_emits_only_position_changes(self) -> None:
+        monitor = DesktopEnvironmentMonitor()
+        cursors: list[QPoint] = []
+        windows: list[tuple[QRect, ...]] = []
+        monitor.cursor_moved.connect(cursors.append)
+        monitor.windows_changed.connect(windows.append)
+        with (
+            patch("integrations.desktop_environment.sys.platform", "win32"),
+            patch.object(monitor, "_read_cursor", return_value=(12, 24)),
+            patch.object(
+                monitor,
+                "_read_windows",
+                return_value=((1, 100, 200, 300, 400),),
+            ),
+        ):
+            monitor._poll()
+            monitor._poll()
+        self.assertEqual(cursors, [QPoint(12, 24)])
+        self.assertEqual(windows, [(QRect(100, 200, 300, 400),)])
+        monitor.stop()
+
     def test_settings_are_saved_and_restored_locally(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "settings.ini")
@@ -196,6 +283,13 @@ class FeatureTests(unittest.TestCase):
             original = AppSettings(
                 theme="neon",
                 silent=True,
+                autonomous_enabled=False,
+                cursor_reactions=False,
+                window_reactions=True,
+                movement_speed=95,
+                behavior_profile="playful",
+                idle_sleep_enabled=False,
+                idle_sleep_minutes=12,
                 spontaneous_interval_minutes=15,
                 reaction_rules={},
                 appearance=Appearance(name="Bertie", accessory="bow"),
@@ -206,6 +300,13 @@ class FeatureTests(unittest.TestCase):
 
             self.assertEqual(restored.theme, "neon")
             self.assertTrue(restored.silent)
+            self.assertFalse(restored.autonomous_enabled)
+            self.assertFalse(restored.cursor_reactions)
+            self.assertTrue(restored.window_reactions)
+            self.assertEqual(restored.movement_speed, 95)
+            self.assertEqual(restored.behavior_profile, "playful")
+            self.assertFalse(restored.idle_sleep_enabled)
+            self.assertEqual(restored.idle_sleep_minutes, 12)
             self.assertEqual(restored.spontaneous_interval_minutes, 15)
             self.assertEqual(restored.reaction_rules, {})
             self.assertEqual(restored.appearance.name, "Bertie")
