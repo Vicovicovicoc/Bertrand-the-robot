@@ -56,11 +56,17 @@ class DesktopBody:
         }:
             self.motion = MotionState.IDLE
 
-    def jump(self, impulse: float = 620.0) -> bool:
+    def jump(
+        self,
+        impulse: float = 620.0,
+        horizontal_speed: float = 0.0,
+    ) -> bool:
         if not self.grounded or self.dragging:
             return False
         self.grounded = False
         self.velocity_y = -max(300.0, abs(impulse))
+        if horizontal_speed:
+            self.velocity_x = horizontal_speed
         self.motion = MotionState.JUMPING
         self._air_time = 0.0
         return True
@@ -169,12 +175,39 @@ class DesktopBody:
             self._step_climb()
             return
 
+        was_grounded = self.grounded
+        bumped = self._separate_embedded_windows(platforms)
         old_x, old_y = self.x, self.y
         old_bottom = old_y + self.height
-        was_grounded = self.grounded
         self.velocity_y = min(1800.0, self.velocity_y + 1500.0 * dt)
-        self.x += self.velocity_x * dt
-        self.y += self.velocity_y * dt
+        next_x = old_x + self.velocity_x * dt
+        next_y = old_y + self.velocity_y * dt
+        resolved_x, hit_side = self._resolve_horizontal_motion(
+            old_x,
+            old_y,
+            next_x,
+            next_y,
+            platforms,
+        )
+        self.x = resolved_x
+        if hit_side:
+            self.velocity_x = 0.0
+            bumped = True
+        if self.velocity_y < 0:
+            ceiling = self._find_ceiling_surface(
+                old_x,
+                old_y,
+                next_y,
+                platforms,
+            )
+            if ceiling is not None:
+                self.y = float(ceiling.bottom() + 1)
+                self.velocity_y = 0.0
+                bumped = True
+            else:
+                self.y = next_y
+        else:
+            self.y = next_y
         self.grounded = False
 
         self._constrain_to_screens(bounds, screen_areas)
@@ -193,14 +226,18 @@ class DesktopBody:
                 platforms,
             ):
                 return
+        if bumped:
+            self.motion = MotionState.BUMPING
+            self._state_time = 0.0
 
         if not self.grounded:
             self._air_time += dt
-            self.motion = (
-                MotionState.JUMPING
-                if self.velocity_y < 0
-                else MotionState.FALLING
-            )
+            if self.motion != MotionState.BUMPING or self._state_time >= 0.2:
+                self.motion = (
+                    MotionState.JUMPING
+                    if self.velocity_y < 0
+                    else MotionState.FALLING
+                )
 
         floors = [
             area.bottom() + 1
@@ -216,7 +253,11 @@ class DesktopBody:
         if self.grounded:
             if self.motion not in {MotionState.WALKING, MotionState.RUNNING}:
                 self.velocity_x *= max(0.0, 1.0 - 8.0 * dt)
-            if not was_grounded and self._air_time >= 0.12:
+            if self.motion == MotionState.BUMPING:
+                if self._state_time >= 0.2:
+                    self.motion = MotionState.IDLE
+                    self._state_time = 0.0
+            elif not was_grounded and self._air_time >= 0.12:
                 self.motion = MotionState.LANDING
                 self._state_time = 0.0
             elif self.motion == MotionState.LANDING and self._state_time >= 0.16:
@@ -233,6 +274,100 @@ class DesktopBody:
                 MotionState.RUNNING,
             }:
                 self.motion = MotionState.IDLE
+
+    def _separate_embedded_windows(self, platforms: tuple[QRect, ...]) -> bool:
+        bumped = False
+        for _ in range(2):
+            moved = False
+            for surface in platforms:
+                left = float(surface.left())
+                top = float(surface.top())
+                right = float(surface.right() + 1)
+                bottom = float(surface.bottom() + 1)
+                overlap_x = min(self.x + self.width, right) - max(self.x, left)
+                overlap_y = min(self.y + self.height, bottom) - max(self.y, top)
+                if overlap_x <= 0 or overlap_y <= 0:
+                    continue
+                translations = (
+                    (overlap_x, "left", left - self.width),
+                    (overlap_x, "right", right),
+                    (overlap_y, "up", top - self.height),
+                    (overlap_y, "down", bottom),
+                )
+                _, direction, target = min(translations, key=lambda item: item[0])
+                if direction in {"left", "right"}:
+                    self.x = target
+                    self.velocity_x = 0.0
+                else:
+                    self.y = target
+                    self.velocity_y = 0.0
+                    self.grounded = direction == "up"
+                moved = True
+                bumped = True
+            if not moved:
+                break
+        return bumped
+
+    def _resolve_horizontal_motion(
+        self,
+        old_x: float,
+        old_y: float,
+        next_x: float,
+        next_y: float,
+        platforms: tuple[QRect, ...],
+    ) -> tuple[float, bool]:
+        movement = next_x - old_x
+        if movement == 0:
+            return next_x, False
+        collisions: list[float] = []
+        for surface in platforms:
+            left = float(surface.left())
+            right = float(surface.right() + 1)
+            if movement > 0:
+                if old_x + self.width <= left < next_x + self.width:
+                    fraction = (left - old_x - self.width) / movement
+                    y_at_impact = old_y + (next_y - old_y) * fraction
+                    if (
+                        y_at_impact + self.height > surface.top()
+                        and y_at_impact < surface.bottom() + 1
+                    ):
+                        collisions.append(left - self.width)
+            elif next_x < right <= old_x:
+                fraction = (old_x - right) / -movement
+                y_at_impact = old_y + (next_y - old_y) * fraction
+                if (
+                    y_at_impact + self.height > surface.top()
+                    and y_at_impact < surface.bottom() + 1
+                ):
+                    collisions.append(right)
+        if not collisions:
+            return next_x, False
+        return (min(collisions) if movement > 0 else max(collisions)), True
+
+    def _find_ceiling_surface(
+        self,
+        old_x: float,
+        old_y: float,
+        new_y: float,
+        platforms: tuple[QRect, ...],
+    ) -> QRect | None:
+        if new_y >= old_y:
+            return None
+        candidates: list[tuple[float, QRect]] = []
+        for surface in platforms:
+            underside = surface.bottom() + 1
+            if not new_y <= underside <= old_y:
+                continue
+            fraction = (old_y - underside) / (old_y - new_y)
+            x_at_impact = old_x + (self.x - old_x) * fraction
+            if (
+                x_at_impact + self.width > surface.left()
+                and x_at_impact < surface.right() + 1
+            ):
+                candidates.append((underside, surface))
+        if not candidates:
+            return None
+        return max(candidates, key=lambda candidate: candidate[0])[1]
 
     def _constrain_to_screens(
         self,
@@ -276,20 +411,22 @@ class DesktopBody:
         new_bottom: float,
         platforms: tuple[QRect, ...],
     ) -> QRect | None:
-        old_left = old_x
-        old_right = old_x + self.width
-        new_left = self.x
-        new_right = self.x + self.width
-        candidates = [
-            surface
-            for surface in platforms
-            if new_right > surface.left()
-            and new_left < surface.right() + 1
-            and old_right > surface.left()
-            and old_left < surface.right() + 1
-            and old_bottom <= surface.top() <= new_bottom
-        ]
-        return min(candidates, key=lambda surface: surface.top(), default=None)
+        if new_bottom <= old_bottom:
+            return None
+        candidates: list[tuple[float, QRect]] = []
+        for surface in platforms:
+            if not old_bottom <= surface.top() <= new_bottom:
+                continue
+            fraction = (surface.top() - old_bottom) / (new_bottom - old_bottom)
+            x_at_impact = old_x + (self.x - old_x) * fraction
+            if (
+                x_at_impact + self.width > surface.left()
+                and x_at_impact < surface.right() + 1
+            ):
+                candidates.append((surface.top(), surface))
+        if not candidates:
+            return None
+        return min(candidates, key=lambda candidate: candidate[0])[1]
 
     def _try_catch_ledge(
         self,

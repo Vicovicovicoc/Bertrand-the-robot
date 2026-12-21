@@ -12,6 +12,7 @@ class MotionState(str, Enum):
     FALLING = "falling"
     LANDING = "landing"
     RECOVERING = "recovering"
+    BUMPING = "bumping"
     CLIMBING = "climbing"
     HANGING = "hanging"
     SWINGING = "swinging"

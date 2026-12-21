@@ -1,4 +1,5 @@
 import random
+import time
 
 from PySide6.QtCore import QRect, QTimer, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
@@ -13,6 +14,7 @@ class CharacterWidget(QWidget):
     """Render a reusable pixel-art character independently from chat or AI."""
 
     GRID_SIZE = 32
+    ANIMATION_FRAME_SECONDS = 1 / 30
 
     def __init__(
         self,
@@ -31,13 +33,18 @@ class CharacterWidget(QWidget):
         self._sleep_phase = 0
         self._antenna_sway = 0
         self._app_animation_frame = 0
+        self._sleep_frame_count = 0
         self._being_dragged = False
         self._facing_left = False
         self._idle_gesture: str | None = None
         self._gesture_ticks = 0
+        self._gesture_duration = 0
         self._brightness = 1.0
         self._speed = 1.0
         self._size_scale = 1.0
+        self._sprite_cache: dict[bool, QImage] = {}
+        self._animation_accumulator = 0.0
+        self._last_animation_time = time.monotonic()
 
         self._blink_timer = QTimer(self)
         self._blink_timer.setSingleShot(True)
@@ -45,6 +52,7 @@ class CharacterWidget(QWidget):
         self._schedule_blink()
 
         self._animation_timer = QTimer(self)
+        self._animation_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._animation_timer.timeout.connect(self._animate_idle)
         self._set_animation_interval()
         self._animation_timer.start()
@@ -58,22 +66,25 @@ class CharacterWidget(QWidget):
     def is_sleeping(self) -> bool:
         return self.animation.sleeping
 
+    @property
+    def _pose_frame(self) -> int:
+        return (self._app_animation_frame // 4) % 4
+
     def set_appearance(self, appearance: Appearance) -> None:
         appearance.validate()
         self.appearance = appearance
-        self.update()
+        self._request_repaint()
 
     def set_brightness(self, brightness: float) -> None:
         self._brightness = min(1.4, max(0.3, brightness))
-        self.update()
+        self._request_repaint()
 
     def set_character_scale(self, scale: float) -> None:
         self._size_scale = min(1.4, max(0.7, scale))
-        self.update()
+        self._request_repaint()
 
     def set_animation_speed(self, speed: float) -> None:
         self._speed = min(2.0, max(0.5, speed))
-        self._set_animation_interval()
         self._schedule_blink()
 
     def set_expression(self, expression: Expression) -> None:
@@ -84,7 +95,7 @@ class CharacterWidget(QWidget):
             self._gesture_timer.stop()
             self._idle_gesture = None
             self._gesture_ticks = 0
-        self.update()
+        self._request_repaint()
 
     def look_towards(
         self,
@@ -93,11 +104,11 @@ class CharacterWidget(QWidget):
     ) -> None:
         self._gaze = max(-1, min(1, horizontal_direction))
         self._gaze_y = max(-1, min(1, vertical_direction))
-        self.update()
+        self._request_repaint()
 
     def set_dragged(self, dragged: bool) -> None:
         self._being_dragged = dragged
-        self.update()
+        self._request_repaint()
 
     def set_facing_left(self, facing_left: bool) -> None:
         self.set_orientation(
@@ -115,13 +126,13 @@ class CharacterWidget(QWidget):
                 self._gesture_timer.stop()
                 self._idle_gesture = None
                 self._gesture_ticks = 0
-            self.update()
+            self._request_repaint()
 
     def set_orientation(self, orientation: Orientation) -> None:
         if self.animation.orientation != orientation:
             self.animation.set_orientation(orientation)
             self._facing_left = orientation == Orientation.PROFILE_LEFT
-            self.update()
+            self._request_repaint()
 
     def contains_character_point(self, position) -> bool:
         geometry = self.sprite_geometry()
@@ -141,12 +152,12 @@ class CharacterWidget(QWidget):
         self._idle_gesture = None
         self._gesture_ticks = 0
         self._blink = False
-        self.update()
+        self._request_repaint()
 
     def wake(self) -> None:
         self.animation.wake()
         self._schedule_blink()
-        self.update()
+        self._request_repaint()
         QTimer.singleShot(1300, self._finish_waking)
 
     def trigger_blink(self) -> None:
@@ -155,6 +166,9 @@ class CharacterWidget(QWidget):
             self._start_blink()
 
     def render_sprite(self, brightness: bool = False) -> QImage:
+        cached = self._sprite_cache.get(brightness)
+        if cached is not None:
+            return QImage(cached)
         sprite = QImage(
             self.GRID_SIZE,
             self.GRID_SIZE,
@@ -168,7 +182,8 @@ class CharacterWidget(QWidget):
         painter.end()
         if self._facing_left:
             sprite = sprite.mirrored(True, False)
-        return sprite
+        self._sprite_cache[brightness] = sprite
+        return QImage(sprite)
 
     def sprite_geometry(self) -> QRect:
         base_scale = max(1, min(self.width() // 36, self.height() // 40))
@@ -181,16 +196,10 @@ class CharacterWidget(QWidget):
     def paintEvent(self, event) -> None:
         del event
         target = self.sprite_geometry()
-        scaled = self.render_sprite(brightness=True).scaled(
-            target.width(),
-            target.height(),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.FastTransformation,
-        )
-
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        painter.drawImage(target, scaled)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+        painter.drawImage(target, self.render_sprite(brightness=True))
         painter.end()
 
     def _draw_robot(self, painter: QPainter, apply_brightness: bool) -> None:
@@ -251,7 +260,7 @@ class CharacterWidget(QWidget):
             self._draw_face(block, appearance)
 
         if self.animation.expression == Expression.DANCE:
-            frame = self._app_animation_frame % 4
+            frame = self._pose_frame
             arm_height = (9, 12, 14, 11)[frame]
             block(1, arm_height, 3, 2, appearance.trim_color)
             block(28, 23 - arm_height, 3, 2, appearance.trim_color)
@@ -261,13 +270,13 @@ class CharacterWidget(QWidget):
             block(26, 5 - note_y % 3, 2, 1, appearance.eye_color)
             block(27, 3 - note_y % 3, 1, 2, appearance.eye_color)
         elif self.animation.expression == Expression.GAMER:
-            frame = self._app_animation_frame % 4
+            frame = self._pose_frame
             block(12, 21, 8, 2, appearance.trim_color)
             block(13, 20, 6, 1, appearance.trim_color)
             block(14, 21, 1, 1, appearance.eye_color)
             block(17 + frame % 2, 21, 1, 1, appearance.cheek_color)
         elif self.animation.expression == Expression.FOCUSED:
-            cursor_x = 10 + self._app_animation_frame % 12
+            cursor_x = 10 + self._app_animation_frame // 4 % 12
             block(cursor_x, 19, 1, 1, appearance.eye_color)
 
         if appearance.accessory == "glasses":
@@ -288,13 +297,19 @@ class CharacterWidget(QWidget):
             block(24, 6, 1, 2, appearance.trim_color)
 
         motion = self.animation.motion
-        frame = self._app_animation_frame % 4
+        frame = self._pose_frame
         if self._being_dragged:
-            swing = self._app_animation_frame % 4
+            swing = self._pose_frame
             block(1, 7 + swing % 2, 3, 5, appearance.trim_color)
             block(28, 7 + (swing + 2) % 2, 3, 5, appearance.trim_color)
             block(10, 23 + swing % 2, 2, 3, appearance.trim_color)
             block(20, 23 + (swing + 1) % 2, 2, 3, appearance.trim_color)
+        elif motion == MotionState.BUMPING:
+            recoil = (0, 1, 0, -1)[frame]
+            block(1 + recoil, 7, 4, 3, appearance.trim_color)
+            block(27 - recoil, 7, 4, 3, appearance.trim_color)
+            block(10, 24 + frame % 2, 3, 3, appearance.trim_color)
+            block(19, 24 + (frame + 1) % 2, 3, 3, appearance.trim_color)
         elif motion in {MotionState.WALKING, MotionState.RUNNING}:
             stride = (0, 1, 0, -1)[frame]
             arm = (0, 1, 0, -1)[frame]
@@ -339,11 +354,12 @@ class CharacterWidget(QWidget):
             block(15, 23, 2, 1, appearance.trim_color)
             block(20, 23, 2, 1, appearance.trim_color)
 
-        if self._idle_gesture == "sparkle" and self._gesture_ticks % 2:
+        gesture_frame = (self._gesture_duration - self._gesture_ticks) // 4
+        if self._idle_gesture == "sparkle" and gesture_frame % 2:
             block(3, 8, 1, 1, appearance.eye_color)
             block(27, 9, 1, 1, appearance.cheek_color)
             block(28, 7, 1, 1, appearance.eye_color)
-        elif self._idle_gesture == "wave" and self._gesture_ticks % 2:
+        elif self._idle_gesture == "wave" and gesture_frame % 2 == 0:
             block(1, 6, 2, 2, appearance.trim_color)
             block(2, 8, 2, 2, appearance.trim_color)
             block(3, 10, 2, 2, appearance.trim_color)
@@ -413,7 +429,7 @@ class CharacterWidget(QWidget):
             block(11, 11, 3, 1, appearance.trim_color)
             block(19, 12, 3, 1, appearance.trim_color)
         elif expression == Expression.DANCE:
-            eye_y = 13 if self._app_animation_frame % 4 in {0, 3} else 14
+            eye_y = 13 if self._pose_frame in {0, 3} else 14
             block(11, eye_y, 4, 2, appearance.eye_color)
             block(18, eye_y, 4, 2, appearance.eye_color)
         elif expression == Expression.CURIOUS:
@@ -535,50 +551,78 @@ class CharacterWidget(QWidget):
         if not self.is_sleeping:
             self._blink_timer.start(int(random.randint(2200, 4200) / self._speed))
 
+    def _request_repaint(self) -> None:
+        self._sprite_cache.clear()
+        self.update()
+
     def _start_blink(self) -> None:
         if self.is_sleeping:
             return
         self._blink_timer.stop()
         self._blink = True
-        self.update()
+        self._request_repaint()
         QTimer.singleShot(int(140 / self._speed), self._finish_blink)
 
     def _finish_blink(self) -> None:
         self._blink = False
-        self.update()
+        self._request_repaint()
         self._schedule_blink()
         if random.random() < 0.18:
             QTimer.singleShot(170, self._start_blink)
 
     def _animate_idle(self) -> None:
+        now = time.monotonic()
+        elapsed = min(0.1, max(0.0, now - self._last_animation_time))
+        self._last_animation_time = now
+        self._animation_accumulator += elapsed * self._speed
+        steps = min(
+            6,
+            int(self._animation_accumulator / self.ANIMATION_FRAME_SECONDS),
+        )
+        if steps:
+            self._animation_accumulator -= steps * self.ANIMATION_FRAME_SECONDS
+            for _ in range(steps):
+                self._advance_animation_frame()
+        self.update()
+
+    def _advance_animation_frame(self) -> None:
+        self._sprite_cache.clear()
         if self.is_sleeping:
-            self._sleep_phase = (self._sleep_phase + 1) % 4
-            self.update()
+            self._sleep_frame_count = (self._sleep_frame_count + 1) % 15
+            if self._sleep_frame_count == 0:
+                self._sleep_phase = (self._sleep_phase + 1) % 4
             return
-        self._app_animation_frame = (self._app_animation_frame + 1) % 24
+        self._app_animation_frame = (self._app_animation_frame + 1) % 48
+        gait_step = self._bob_step // 4
         if self.animation.motion == MotionState.RUNNING:
             run = (0, -2, 0, 1)
-            self._bob = run[self._bob_step % len(run)]
+            self._bob = run[gait_step % len(run)]
         elif self.animation.motion == MotionState.WALKING:
             walk = (0, -1, 0, 1)
-            self._bob = walk[self._bob_step % len(walk)]
+            self._bob = walk[gait_step % len(walk)]
         elif self._idle_gesture == "bounce":
             bounce = (0, -1, -2, -1, 0, 1, 0)
-            self._bob = bounce[(7 - self._gesture_ticks) % len(bounce)]
+            self._bob = bounce[gait_step % len(bounce)]
         elif self.animation.expression == Expression.DANCE:
             dance = (0, -1, 0, 1)
-            self._bob = dance[self._bob_step % len(dance)]
+            self._bob = dance[gait_step % len(dance)]
         else:
             idle = (0, 0, 1, 0, -1, 0)
-            self._bob = idle[self._bob_step % len(idle)]
-        self._bob_step += 1
+            self._bob = idle[gait_step % len(idle)]
+        self._bob_step = (self._bob_step + 1) % 120
 
-        if random.randrange(8) == 0:
+        if random.random() < 0.03:
             self._gaze = random.choice((-1, 0, 1))
-        if self.animation.expression == Expression.DANCE:
+        if (
+            self.animation.expression == Expression.DANCE
+            and self._app_animation_frame % 30 == 0
+        ):
             self._gaze = random.choice((-1, 1))
 
-        if self.appearance.accessory == "antenna" and random.randrange(5) == 0:
+        if (
+            self.appearance.accessory == "antenna"
+            and random.random() < 0.05
+        ):
             self._antenna_sway = 1 - self._antenna_sway
 
         if self._idle_gesture is not None:
@@ -586,7 +630,6 @@ class CharacterWidget(QWidget):
             if self._gesture_ticks <= 0:
                 self._idle_gesture = None
                 self._schedule_idle_gesture()
-        self.update()
 
     def _begin_random_idle_gesture(self) -> None:
         if (
@@ -606,8 +649,9 @@ class CharacterWidget(QWidget):
         ):
             return
         self._idle_gesture = gesture
-        self._gesture_ticks = 7 if gesture == "bounce" else 9
-        self.update()
+        self._gesture_duration = (7 if gesture == "bounce" else 9) * 4
+        self._gesture_ticks = self._gesture_duration
+        self._request_repaint()
 
     def _schedule_idle_gesture(self) -> None:
         if (
@@ -618,10 +662,10 @@ class CharacterWidget(QWidget):
             self._gesture_timer.start(random.randint(7000, 13000))
 
     def _set_animation_interval(self) -> None:
-        self._animation_timer.setInterval(max(40, int(140 / self._speed)))
+        self._animation_timer.setInterval(33)
 
     def _finish_waking(self) -> None:
         self.animation.finish_waking()
         if self.animation.expression == Expression.REST:
             self._schedule_idle_gesture()
-        self.update()
+        self._request_repaint()

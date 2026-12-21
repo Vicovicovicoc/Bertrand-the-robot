@@ -346,6 +346,91 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(body.motion, MotionState.HANGING)
         self.assertFalse(body.grounded)
 
+    def test_body_stops_at_window_side_and_plays_bump_state(self) -> None:
+        body = DesktopBody(
+            x=20,
+            y=40,
+            width=20,
+            height=20,
+            velocity_x=600,
+        )
+        window = QRect(50, 30, 30, 60)
+
+        body.step(0.05, QRect(0, 0, 200, 200), (window,))
+
+        self.assertEqual(body.x, 30)
+        self.assertEqual(body.velocity_x, 0)
+        self.assertEqual(body.motion, MotionState.BUMPING)
+
+    def test_body_hits_window_ceiling_and_is_displaced_from_new_window(self) -> None:
+        ceiling_hit = DesktopBody(
+            x=40,
+            y=40,
+            width=20,
+            height=20,
+            velocity_y=-500,
+        )
+        ceiling = QRect(30, 20, 50, 10)
+
+        ceiling_hit.step(0.05, QRect(0, 0, 200, 200), (ceiling,))
+
+        self.assertEqual(ceiling_hit.y, ceiling.bottom() + 1)
+        self.assertEqual(ceiling_hit.velocity_y, 0)
+        self.assertEqual(ceiling_hit.motion, MotionState.BUMPING)
+
+        window_opened_over_body = DesktopBody(x=50, y=50, width=20, height=20)
+        moved_window = QRect(45, 45, 20, 30)
+        window_opened_over_body.step(
+            0.01,
+            QRect(0, 0, 200, 200),
+            (moved_window,),
+        )
+
+        self.assertEqual(window_opened_over_body.x, 25)
+        self.assertEqual(window_opened_over_body.motion, MotionState.BUMPING)
+
+    def test_body_can_jump_between_window_platforms(self) -> None:
+        body = DesktopBody(
+            x=40,
+            y=80,
+            width=20,
+            height=20,
+            grounded=True,
+        )
+        current_window = QRect(0, 100, 100, 10)
+        next_window = QRect(130, 70, 100, 10)
+
+        self.assertTrue(body.jump(620, horizontal_speed=220))
+        for _ in range(20):
+            body.step(
+                0.05,
+                QRect(0, 0, 300, 300),
+                (current_window, next_window),
+            )
+
+        self.assertTrue(body.grounded)
+        self.assertEqual(body.y, next_window.top() - body.height)
+
+    def test_autonomous_jump_targets_a_nearby_window(self) -> None:
+        with patch("app.window.SettingsStore.load", return_value=AppSettings()):
+            window = MainWindow()
+        window._platforms = (
+            QRect(0, 100, 100, 10),
+            QRect(130, 70, 100, 10),
+        )
+        window._body = DesktopBody(
+            x=40,
+            y=80,
+            width=20,
+            height=20,
+            grounded=True,
+        )
+
+        self.assertTrue(window._jump_to_adjacent_window(direction=1))
+        self.assertGreater(window._body.velocity_x, 0)
+        self.assertEqual(window._body.motion, MotionState.JUMPING)
+        window.close()
+
     def test_autonomous_behavior_avoids_recent_repetition(self) -> None:
         engine = BehaviorEngine()
         enabled = {
@@ -507,6 +592,23 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(cursors, [QPoint(12, 24)])
         self.assertEqual(windows, [(QRect(100, 200, 300, 400),)])
         monitor.stop()
+
+    def test_window_colliders_exclude_occluded_regions(self) -> None:
+        window = QRect(0, 0, 100, 100)
+        overlay = QRect(25, 25, 50, 50)
+
+        visible = DesktopEnvironmentMonitor._visible_rectangles(
+            window,
+            [overlay],
+        )
+
+        self.assertEqual(len(visible), 4)
+        self.assertEqual(sum(rect.width() * rect.height() for rect in visible), 7500)
+        self.assertTrue(all(not rect.intersects(overlay) for rect in visible))
+        self.assertEqual(
+            DesktopEnvironmentMonitor._visible_rectangles(window, [QRect(window)]),
+            (),
+        )
 
     def test_settings_are_saved_and_restored_locally(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

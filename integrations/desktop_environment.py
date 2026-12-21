@@ -71,6 +71,7 @@ class DesktopEnvironmentMonitor(QObject):
     def _read_windows(self) -> tuple[tuple[int, int, int, int, int], ...]:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
         user32.EnumWindows.argtypes = [
             ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM),
             wintypes.LPARAM,
@@ -88,9 +89,17 @@ class DesktopEnvironmentMonitor(QObject):
         ]
         user32.GetWindowThreadProcessId.restype = wintypes.DWORD
         kernel32.GetCurrentProcessId.restype = wintypes.DWORD
+        dwmapi.DwmGetWindowAttribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
 
         own_pid = kernel32.GetCurrentProcessId()
         results: list[tuple[int, int, int, int, int]] = []
+        front_windows: list[QRect] = []
         callback_type = ctypes.WINFUNCTYPE(
             wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
         )
@@ -98,25 +107,111 @@ class DesktopEnvironmentMonitor(QObject):
         def collect(hwnd: int, _parameter: int) -> bool:
             if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
                 return True
+            cloaked = wintypes.DWORD()
+            cloak_status = dwmapi.DwmGetWindowAttribute(
+                hwnd,
+                14,
+                ctypes.byref(cloaked),
+                ctypes.sizeof(cloaked),
+            )
+            if cloak_status == 0 and cloaked.value:
+                return True
             process_id = wintypes.DWORD()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
             if process_id.value == own_pid or process_id.value in self._ignored_pids:
                 return True
             native_rect = wintypes.RECT()
-            if not user32.GetWindowRect(hwnd, ctypes.byref(native_rect)):
+            status = dwmapi.DwmGetWindowAttribute(
+                hwnd,
+                9,
+                ctypes.byref(native_rect),
+                ctypes.sizeof(native_rect),
+            )
+            if status != 0 and not user32.GetWindowRect(
+                hwnd,
+                ctypes.byref(native_rect),
+            ):
                 return True
             rect = self._logical_window_rect(hwnd, native_rect)
-            width = rect[2]
-            height = rect[3]
-            if width < 120 or height < 40:
-                return True
-            results.append((int(hwnd), *rect))
+            window_rect = QRect(*rect)
+            visible_rectangles = self._visible_rectangles(
+                window_rect,
+                front_windows,
+            )
+            for visible_rect in visible_rectangles:
+                if visible_rect.width() >= 12 and visible_rect.height() >= 12:
+                    results.append(
+                        (
+                            int(hwnd),
+                            visible_rect.left(),
+                            visible_rect.top(),
+                            visible_rect.width(),
+                            visible_rect.height(),
+                        )
+                    )
+            front_windows.extend(visible_rectangles)
             return True
 
         callback = callback_type(collect)
         if not user32.EnumWindows(callback, 0):
             return ()
         return tuple(results)
+
+    @staticmethod
+    def _visible_rectangles(
+        window: QRect,
+        occluders: list[QRect],
+    ) -> tuple[QRect, ...]:
+        fragments = [QRect(window)]
+        for occluder in occluders:
+            next_fragments: list[QRect] = []
+            for fragment in fragments:
+                overlap = fragment.intersected(occluder)
+                if overlap.isEmpty():
+                    next_fragments.append(fragment)
+                    continue
+                if overlap.top() > fragment.top():
+                    next_fragments.append(
+                        QRect(
+                            fragment.left(),
+                            fragment.top(),
+                            fragment.width(),
+                            overlap.top() - fragment.top(),
+                        )
+                    )
+                if overlap.bottom() < fragment.bottom():
+                    next_fragments.append(
+                        QRect(
+                            fragment.left(),
+                            overlap.bottom() + 1,
+                            fragment.width(),
+                            fragment.bottom() - overlap.bottom(),
+                        )
+                    )
+                if overlap.left() > fragment.left():
+                    next_fragments.append(
+                        QRect(
+                            fragment.left(),
+                            overlap.top(),
+                            overlap.left() - fragment.left(),
+                            overlap.height(),
+                        )
+                    )
+                if overlap.right() < fragment.right():
+                    next_fragments.append(
+                        QRect(
+                            overlap.right() + 1,
+                            overlap.top(),
+                            fragment.right() - overlap.right(),
+                            overlap.height(),
+                        )
+                    )
+                if len(next_fragments) > 32:
+                    return ()
+            fragments = next_fragments
+            if not fragments:
+                return ()
+        return tuple(fragments)
 
     @staticmethod
     def _logical_window_rect(hwnd: int, native_rect: wintypes.RECT) -> tuple[int, int, int, int]:

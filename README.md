@@ -62,9 +62,13 @@ et les modules Qt non utilisés ne sont pas nécessaires.
   masque sans fermer Bertrand. La bulle suit le robot et se replace dans les
   limites de l'écran; elle laisse également passer les clics.
 - Un moteur physique léger indépendant de l'IA gère la gravité, l'inertie, les
-  limites des écrans, les plateformes des fenêtres visibles, la marche, la
-  course, les sauts, les chutes, l'atterrissage et le rétablissement. Bertrand
-  peut attraper un rebord proche, s'y suspendre, se balancer puis grimper dessus.
+  limites des écrans et les collisions balayées avec les contours des fenêtres :
+  dessus, côtés et dessous. Bertrand atterrit, se cogne, est dégagé si une fenêtre
+  s'ouvre sous lui, peut sauter d'une fenêtre proche à une autre, attraper un
+  rebord, s'y suspendre, se balancer puis grimper.
+- Le moteur de rendu vise 30 images/s avec une minuterie Qt précise à 33 ms.
+  Les sprites pixel art sont mis en cache et agrandis sans interpolation; la
+  mesure locale a donné environ 30 images/s sur trois secondes.
 - Les poses et orientations (face, profil, trois-quarts, dos) sont séparées des
   expressions et de l'apparence. Un clic sur le robot le fait sursauter; le
   glisser le suspend au curseur, anime son balancement et le relâcher le fait
@@ -154,12 +158,14 @@ l'exécutable. Les réponses hors ligne restent disponibles.
 
 ## Mouvements V2 — portée et limites
 
-Le moteur de mouvement et les poses fonctionnent sans modèle. La marche et la
-course autonomes suivent les profils et les options; les rebords accessibles
-peuvent être attrapés puis escaladés. Les collisions restent volontairement
-simples : le robot atterrit sur les bords supérieurs détectés des fenêtres, mais
-ne pousse ni ne déplace aucune fenêtre et ne détecte pas leur contenu ou leur
-occlusion exacte à l'écran.
+Le moteur de mouvement et les poses fonctionnent sans modèle. La marche, la
+course, les sauts entre fenêtres proches, les rebords accessibles, les chocs
+latéraux/verticaux et le dégagement après l'ouverture d'une fenêtre sont gérés
+par collisions géométriques balayées. La détection utilise les rectangles natifs
+des fenêtres de premier niveau, leurs zones visibles estimées par ordre Z et les
+limites DWM; elle ne lit ni titre, ni contenu, ni contrôles enfants. Les régions
+transparentes d'une fenêtre et certains effets natifs restent des approximations
+géométriques; le compagnon ne modifie jamais la fenêtre elle-même.
 
 Les exécutables ont été compilés et démarrés sur Windows. Le hit-test de
 transparence est couvert par les tests Qt, mais le clic traversant réel n'a pas

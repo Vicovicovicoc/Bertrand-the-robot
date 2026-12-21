@@ -3,7 +3,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEventLoop, QPoint, QTimer
+from PySide6.QtCore import QEventLoop, QPoint, QTimer, Qt
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
@@ -62,7 +62,8 @@ class CharacterWidgetTests(unittest.TestCase):
             sprite.pixelColor(19, 11).name(),
             character.appearance.eye_color,
         )
-        character._animate_idle()
+        for _ in range(15):
+            character._advance_animation_frame()
         self.assertNotEqual(sprite, character.render_sprite())
         character.close()
 
@@ -100,7 +101,8 @@ class CharacterWidgetTests(unittest.TestCase):
                 character.set_expression(expression)
                 before = character.render_sprite()
 
-                character._animate_idle()
+                for _ in range(4):
+                    character._advance_animation_frame()
                 after = character.render_sprite()
 
                 self.assertNotEqual(before, after)
@@ -130,6 +132,37 @@ class CharacterWidgetTests(unittest.TestCase):
 
         self.assertNotEqual(climbing, hanging)
         self.assertNotEqual(hanging, back)
+        character.close()
+
+    def test_animation_timer_targets_precise_30_fps_and_reuses_sprites(self) -> None:
+        character = CharacterWidget()
+
+        self.assertEqual(character._animation_timer.interval(), 33)
+        self.assertEqual(
+            character._animation_timer.timerType(),
+            Qt.TimerType.PreciseTimer,
+        )
+        first_sprite = character.render_sprite()
+        self.assertEqual(
+            first_sprite.cacheKey(),
+            character.render_sprite().cacheKey(),
+        )
+        first_sprite.setPixelColor(0, 0, Qt.GlobalColor.red)
+        self.assertNotEqual(first_sprite, character.render_sprite())
+
+        character.set_animation_speed(0.5)
+        self.assertEqual(character._animation_timer.interval(), 33)
+        character.set_expression(Expression.HAPPY)
+        self.assertIsNot(first_sprite, character.render_sprite())
+        character.close()
+
+    def test_bumping_motion_has_its_own_pixel_pose(self) -> None:
+        character = CharacterWidget()
+        rest_pose = character.render_sprite()
+
+        character.set_motion(MotionState.BUMPING)
+
+        self.assertNotEqual(rest_pose, character.render_sprite())
         character.close()
 
 

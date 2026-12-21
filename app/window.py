@@ -390,6 +390,12 @@ class MainWindow(QMainWindow):
         if target != self.pos():
             self.move(target)
         self.character.set_motion(self._body.motion)
+        if (
+            previous_motion != self._body.motion
+            and self._body.motion == MotionState.BUMPING
+        ):
+            self.character.set_expression(Expression.SURPRISED)
+            QTimer.singleShot(800, self._return_to_rest)
         if self._body.motion in {MotionState.WALKING, MotionState.RUNNING}:
             self.character.set_facing_left(self._body.velocity_x < 0)
         elif self._body.motion == MotionState.IDLE:
@@ -416,11 +422,88 @@ class MainWindow(QMainWindow):
             and self._settings.behavior_profile == "playful"
             and random.random() < 0.4
         ):
-            self._body.jump(500.0)
+            if not self._jump_to_adjacent_window(self._last_walk_direction, 500.0):
+                self._body.jump(500.0)
         else:
             self.character.set_orientation(Orientation.THREE_QUARTER)
             QTimer.singleShot(1000, self._return_to_rest)
             self._schedule_autonomy()
+
+    def _jump_to_adjacent_window(
+        self,
+        direction: int | None = None,
+        impulse: float = 620.0,
+    ) -> bool:
+        if not self._body.grounded:
+            return False
+        body_left = self._body.x
+        body_right = body_left + self._body.width
+        body_center = (body_left + body_right) / 2
+        body_bottom = self._body.y + self._body.height
+        current_surfaces = [
+            surface
+            for surface in self._platforms
+            if abs(body_bottom - surface.top()) <= 2
+            and body_right > surface.left()
+            and body_left < surface.right() + 1
+        ]
+        if not current_surfaces:
+            return False
+        current = min(
+            current_surfaces,
+            key=lambda surface: abs(body_bottom - surface.top()),
+        )
+        current_top = current.top()
+        gravity = 1500.0
+        jump_speed = max(300.0, abs(impulse))
+        max_transfer_speed = self._settings.movement_speed * 2.4
+        candidates: list[tuple[float, int, float]] = []
+        for surface in self._platforms:
+            if surface == current:
+                continue
+            center = (surface.left() + surface.right() + 1) / 2
+            travel_direction = 1 if center > body_center else -1
+            if direction in {-1, 1} and travel_direction != direction:
+                continue
+            vertical_delta = surface.top() - current_top
+            discriminant = jump_speed * jump_speed + 2 * gravity * vertical_delta
+            if discriminant < 0:
+                continue
+            landing_time = (
+                jump_speed + math.sqrt(discriminant)
+            ) / gravity
+            if max_transfer_speed <= 0:
+                continue
+            if travel_direction > 0:
+                minimum_distance = max(0, surface.left() - body_right)
+                maximum_distance = surface.right() + 1 - body_left
+            else:
+                minimum_distance = max(0, body_left - surface.right() - 1)
+                maximum_distance = body_right - surface.left()
+            maximum_reachable_distance = max_transfer_speed * landing_time
+            if maximum_reachable_distance < minimum_distance:
+                continue
+            landing_distance = min(
+                max(abs(center - body_center), minimum_distance),
+                maximum_distance,
+                maximum_reachable_distance,
+            )
+            horizontal_speed = landing_distance / landing_time
+            if horizontal_speed < 60:
+                continue
+            candidates.append(
+                (abs(center - body_center), travel_direction, horizontal_speed)
+            )
+        if not candidates:
+            return False
+        _, travel_direction, horizontal_speed = min(candidates)
+        if self._body.jump(
+            impulse=impulse,
+            horizontal_speed=travel_direction * abs(horizontal_speed),
+        ):
+            self.character.set_expression(Expression.SURPRISED)
+            return True
+        return False
 
     def _schedule_autonomy(self) -> None:
         if (
@@ -479,7 +562,7 @@ class MainWindow(QMainWindow):
             if started:
                 self._walk_timer.start(random.randint(650, 2000))
         elif action == BehaviorAction.JUMP:
-            if self._body.jump():
+            if not self._jump_to_adjacent_window() and self._body.jump():
                 self.character.set_expression(Expression.SURPRISED)
         elif action == BehaviorAction.CLIMB:
             self._body.climb()
