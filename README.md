@@ -80,11 +80,29 @@ et les modules Qt non utilisés ne sont pas nécessaires.
 - Un moteur de comportements pondérés choisit marche, course, saut, regard,
   suspension ou escalade selon le profil; il limite les répétitions, respecte
   chaque option de comportement et attend l'intervalle moyen réglé.
+- Le contact physique suit la boîte opaque du sprite dans les coordonnées
+  logiques de Qt, et non le rectangle plus grand de la fenêtre transparente.
+  L'overlay optionnel des réglages affiche la boîte, le point de contact, les
+  plateformes locales et la position physique sans intercepter les clics.
+- Bertrand peut faire quelques bêtises visuelles hors ligne (petite danse,
+  trébuchement simulé, regard curieux ou disparition-éclair). Le profil Calme
+  n'en déclenche pas; l'option et le délai minimal sont réglables. Une activité
+  utilisateur interrompt ces animations.
+- Les poussées réelles de fenêtres sont désactivées par défaut. Si elles sont
+  explicitement activées, Bertrand ne pousse qu'une fenêtre non active et non
+  maximisée, un pixel à la fois, dans la zone de travail de son écran, avec une
+  distance maximale réglable. Les processus système protégés sont exclus; une
+  opération refusée par Windows est annulée. Aucune fenêtre n'est fermée,
+  redimensionnée ou mise au premier plan.
 - Bertrand peut s'endormir après une période d'inactivité réglable et se réveiller
   quand Windows détecte une nouvelle activité. Les options Comportement règlent
   autonomie, marche, course, sauts, escalade, curseur, observation des fenêtres,
   vitesse, fréquence des initiatives, sommeil et profils Calme/Normal/Farceur.
 - En veille, Bertrand dort dans un lit pixel art avec des « Z » qui flottent.
+- Le visuel par défaut reprend l'antenne violette et les tons du nouveau
+  concept fourni, conservé dans `assets\bertrand-v2-concept.png`. Les animations
+  existantes sont réutilisées; les poses de poussée et de trébuchement sont
+  ajoutées au moteur indépendant de l'IA.
 - Paramètres et personnalisation dans une application séparée; les menus ont
   des bordures nettes et carrées façon pixel art.
 - Réponses hors ligne intégrées pour les salutations, l'heure, la date, les
@@ -165,7 +183,8 @@ par collisions géométriques balayées. La détection utilise les rectangles na
 des fenêtres de premier niveau, leurs zones visibles estimées par ordre Z et les
 limites DWM; elle ne lit ni titre, ni contenu, ni contrôles enfants. Les régions
 transparentes d'une fenêtre et certains effets natifs restent des approximations
-géométriques; le compagnon ne modifie jamais la fenêtre elle-même.
+géométriques. Le déplacement réel d'une fenêtre n'est disponible qu'après
+activation explicite; il reste limité aux fenêtres non actives et non maximisées.
 
 Les exécutables ont été compilés et démarrés sur Windows. Le hit-test de
 transparence est couvert par les tests Qt, mais le clic traversant réel n'a pas
@@ -174,9 +193,12 @@ matérielles multi-écrans et DPI mixtes ne sont pas toutes disponibles pour une
 validation physique; le calcul tient compte de la géométrie et du facteur
 d'échelle signalés par Windows/Qt.
 
-Les interactions avec les fenêtres demeurent visuelles et non intrusives. Le
-robot ne ferme, ne déplace, ne clique, ne tape, ne modifie ni n'exécute rien dans
-Windows.
+Par défaut, Bertrand ne déplace aucune fenêtre. Si l'option de poussée est
+activée, il peut seulement déplacer par petites étapes une fenêtre d'application
+non active, sans la redimensionner ni la mettre au premier plan. Les fenêtres
+système protégées et les zones hors écran sont exclues. Il ne ferme aucune
+fenêtre, ne clique ni ne tape à la place de l'utilisateur, et n'exécute aucune
+commande système.
 
 ## Données et vie privée
 
@@ -187,8 +209,9 @@ Windows.
   la conversion d'échelle ne collecte pas leurs titres ni leur contenu.
 - La détection d'application utilise l'API Windows pour demander uniquement le
   chemin de l'exécutable au premier plan. La détection des fenêtres visibles
-  conserve leurs rectangles, sans lire titre, contenu ou frappes. Bertrand ne
-  clique, ne tape, ne ferme et ne déplace aucune fenêtre à ta place.
+  conserve leurs rectangles, sans lire titre, contenu ou frappes. Le nom du
+  processus d'une fenêtre n'est interrogé que pour appliquer les exclusions de
+  sécurité lorsqu'une poussée réelle a été activée.
 - Le mode silencieux coupe les remarques spontanées; le bouton sommeil les
   suspend aussi.
 

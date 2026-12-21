@@ -71,6 +71,17 @@ class DesktopBody:
         self._air_time = 0.0
         return True
 
+    def stumble(self, direction: int = 1) -> bool:
+        if direction not in {-1, 1} or not self.grounded or self.dragging:
+            return False
+        self.grounded = False
+        self.velocity_x = direction * 75.0
+        self.velocity_y = -260.0
+        self.motion = MotionState.TRIPPING
+        self._air_time = 0.0
+        self._state_time = 0.0
+        return True
+
     def begin_drag(self) -> None:
         self.dragging = True
         self.grounded = False
@@ -232,7 +243,10 @@ class DesktopBody:
 
         if not self.grounded:
             self._air_time += dt
-            if self.motion != MotionState.BUMPING or self._state_time >= 0.2:
+            if (
+                self.motion not in {MotionState.BUMPING, MotionState.TRIPPING}
+                or self._state_time >= 0.2
+            ):
                 self.motion = (
                     MotionState.JUMPING
                     if self.velocity_y < 0

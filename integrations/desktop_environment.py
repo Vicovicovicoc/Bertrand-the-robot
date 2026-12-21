@@ -30,6 +30,8 @@ def system_idle_seconds() -> float:
 class DesktopEnvironmentMonitor(QObject):
     cursor_moved = Signal(object)
     windows_changed = Signal(object)
+    window_handles_changed = Signal(object)
+    full_window_rects_changed = Signal(object)
 
     def __init__(self, interval_ms: int = 500, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -38,6 +40,7 @@ class DesktopEnvironmentMonitor(QObject):
         self._timer.timeout.connect(self._poll)
         self._last_cursor: tuple[int, int] | None = None
         self._last_windows: tuple[tuple[int, int, int, int, int], ...] | None = None
+        self._last_full_windows: tuple[tuple[int, int, int, int, int], ...] = ()
         self._ignored_pids: set[int] = set()
 
     def set_ignored_process_ids(self, process_ids: set[int]) -> None:
@@ -62,6 +65,8 @@ class DesktopEnvironmentMonitor(QObject):
         if windows != self._last_windows:
             self._last_windows = windows
             self.windows_changed.emit(tuple(QRect(*item[1:]) for item in windows))
+            self.window_handles_changed.emit(windows)
+            self.full_window_rects_changed.emit(self._last_full_windows)
 
     @staticmethod
     def _read_cursor() -> tuple[int, int] | None:
@@ -99,6 +104,7 @@ class DesktopEnvironmentMonitor(QObject):
 
         own_pid = kernel32.GetCurrentProcessId()
         results: list[tuple[int, int, int, int, int]] = []
+        full_results: list[tuple[int, int, int, int, int]] = []
         front_windows: list[QRect] = []
         callback_type = ctypes.WINFUNCTYPE(
             wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
@@ -133,6 +139,7 @@ class DesktopEnvironmentMonitor(QObject):
             ):
                 return True
             rect = self._logical_window_rect(hwnd, native_rect)
+            full_results.append((int(hwnd), *rect))
             window_rect = QRect(*rect)
             visible_rectangles = self._visible_rectangles(
                 window_rect,
@@ -154,7 +161,9 @@ class DesktopEnvironmentMonitor(QObject):
 
         callback = callback_type(collect)
         if not user32.EnumWindows(callback, 0):
+            self._last_full_windows = ()
             return ()
+        self._last_full_windows = tuple(full_results)
         return tuple(results)
 
     @staticmethod

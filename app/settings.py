@@ -39,6 +39,12 @@ class AppSettings:
     window_reactions: bool = True
     movement_speed: int = 70
     behavior_profile: str = "normal"
+    pranks_enabled: bool = True
+    prank_frequency_percent: int = 20
+    prank_cooldown_minutes: int = 5
+    physics_debug: bool = False
+    window_pushing_enabled: bool = False
+    window_push_distance: int = 12
     idle_sleep_enabled: bool = True
     idle_sleep_minutes: int = 5
     reaction_rules: dict[str, str] = field(
@@ -145,6 +151,18 @@ class SettingsStore:
             window_reactions=self._bool("window_reactions", True),
             movement_speed=self._bounded_int("movement_speed", 70, 20, 160),
             behavior_profile=self._behavior_profile(),
+            pranks_enabled=self._bool("pranks_enabled", True),
+            prank_frequency_percent=self._bounded_int(
+                "prank_frequency_percent", 20, 0, 50
+            ),
+            prank_cooldown_minutes=self._bounded_int(
+                "prank_cooldown_minutes", 5, 1, 60
+            ),
+            physics_debug=self._bool("physics_debug", False),
+            window_pushing_enabled=self._bool("window_pushing_enabled", False),
+            window_push_distance=self._bounded_int(
+                "window_push_distance", 12, 1, 30
+            ),
             idle_sleep_enabled=self._bool("idle_sleep_enabled", True),
             idle_sleep_minutes=self._bounded_int("idle_sleep_minutes", 5, 1, 120),
             reaction_rules=(
@@ -173,6 +191,12 @@ class SettingsStore:
             raise ValueError("L'intervalle de comportement doit rester entre 1 et 60 minutes.")
         if not 1 <= values.idle_sleep_minutes <= 120:
             raise ValueError("La veille automatique doit être comprise entre 1 et 120 minutes.")
+        if not 1 <= values.prank_cooldown_minutes <= 60:
+            raise ValueError("Le délai minimal entre les bêtises doit rester entre 1 et 60 minutes.")
+        if not 0 <= values.prank_frequency_percent <= 50:
+            raise ValueError("La fréquence des bêtises doit rester entre 0 et 50 %.")
+        if not 1 <= values.window_push_distance <= 30:
+            raise ValueError("La distance de poussée doit rester entre 1 et 30 pixels.")
         if values.behavior_profile not in {"calm", "normal", "playful"}:
             raise ValueError(f"Profil de comportement inconnu : {values.behavior_profile}")
         values.appearance.validate()
@@ -202,6 +226,24 @@ class SettingsStore:
         self._settings.setValue("window_reactions", values.window_reactions)
         self._settings.setValue("movement_speed", values.movement_speed)
         self._settings.setValue("behavior_profile", values.behavior_profile)
+        self._settings.setValue("pranks_enabled", values.pranks_enabled)
+        self._settings.setValue(
+            "prank_frequency_percent",
+            values.prank_frequency_percent,
+        )
+        self._settings.setValue(
+            "prank_cooldown_minutes",
+            values.prank_cooldown_minutes,
+        )
+        self._settings.setValue("physics_debug", values.physics_debug)
+        self._settings.setValue(
+            "window_pushing_enabled",
+            values.window_pushing_enabled,
+        )
+        self._settings.setValue(
+            "window_push_distance",
+            values.window_push_distance,
+        )
         self._settings.setValue("idle_sleep_enabled", values.idle_sleep_enabled)
         self._settings.setValue("idle_sleep_minutes", values.idle_sleep_minutes)
         self._settings.setValue(

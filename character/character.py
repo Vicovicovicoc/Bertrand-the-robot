@@ -35,6 +35,8 @@ class CharacterWidget(QWidget):
         self._app_animation_frame = 0
         self._sleep_frame_count = 0
         self._being_dragged = False
+        self._temporarily_hidden = False
+        self._push_direction = (0, 0)
         self._facing_left = False
         self._idle_gesture: str | None = None
         self._gesture_ticks = 0
@@ -43,6 +45,7 @@ class CharacterWidget(QWidget):
         self._speed = 1.0
         self._size_scale = 1.0
         self._sprite_cache: dict[bool, QImage] = {}
+        self._collision_source_bounds: QRect | None = None
         self._animation_accumulator = 0.0
         self._last_animation_time = time.monotonic()
 
@@ -110,6 +113,15 @@ class CharacterWidget(QWidget):
         self._being_dragged = dragged
         self._request_repaint()
 
+    def set_push_direction(self, horizontal: int, vertical: int) -> None:
+        direction = (
+            max(-1, min(1, horizontal)),
+            max(-1, min(1, vertical)),
+        )
+        if direction != self._push_direction:
+            self._push_direction = direction
+            self._request_repaint()
+
     def set_facing_left(self, facing_left: bool) -> None:
         self.set_orientation(
             Orientation.PROFILE_LEFT
@@ -135,12 +147,54 @@ class CharacterWidget(QWidget):
             self._request_repaint()
 
     def contains_character_point(self, position) -> bool:
+        if self._temporarily_hidden or not self.isVisible():
+            return False
         geometry = self.sprite_geometry()
         if not geometry.contains(position):
             return False
         x = (position.x() - geometry.left()) * self.GRID_SIZE // geometry.width()
         y = (position.y() - geometry.top()) * self.GRID_SIZE // geometry.height()
         return self.render_sprite().pixelColor(x, y).alpha() > 0
+
+    def collision_geometry(self) -> QRect:
+        if self._collision_source_bounds is None:
+            sprite = self.render_sprite()
+            opaque_points = [
+                (x, y)
+                for y in range(self.GRID_SIZE)
+                for x in range(self.GRID_SIZE)
+                if sprite.pixelColor(x, y).alpha() > 0
+            ]
+            if not opaque_points:
+                self._collision_source_bounds = QRect()
+            else:
+                left = min(point[0] for point in opaque_points)
+                right = max(point[0] for point in opaque_points)
+                top = min(point[1] for point in opaque_points)
+                bottom = max(point[1] for point in opaque_points)
+                self._collision_source_bounds = QRect(
+                    left,
+                    top,
+                    right - left + 1,
+                    bottom - top + 1,
+                )
+        source = self._collision_source_bounds
+        if source.isEmpty():
+            return QRect()
+        target = self.sprite_geometry()
+        scale_x = target.width() / self.GRID_SIZE
+        scale_y = target.height() / self.GRID_SIZE
+        return QRect(
+            target.left() + round(source.left() * scale_x),
+            target.top() + round(source.top() * scale_y),
+            round(source.width() * scale_x),
+            round(source.height() * scale_y),
+        )
+
+    def set_temporarily_hidden(self, hidden: bool) -> None:
+        if self._temporarily_hidden != hidden:
+            self._temporarily_hidden = hidden
+            self.update()
 
     def sleep(self) -> None:
         self.animation.sleep()
@@ -195,6 +249,8 @@ class CharacterWidget(QWidget):
 
     def paintEvent(self, event) -> None:
         del event
+        if self._temporarily_hidden:
+            return
         target = self.sprite_geometry()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -220,23 +276,38 @@ class CharacterWidget(QWidget):
 
         if appearance.accessory == "antenna":
             sway = self._antenna_sway if not self.is_sleeping else 0
-            block(15 + sway, 1, 2, 4, appearance.trim_color)
-            block(13 + sway, 3, 6, 2, appearance.trim_color)
+            block(13 + sway, 0, 6, 4, "#100d18")
+            block(14 + sway, 1, 4, 2, appearance.trim_color)
+            block(15 + sway, 1, 1, 1, appearance.eye_color)
+            block(15 + sway, 4, 2, 2, "#100d18")
+            block(16 + sway, 4, 1, 2, appearance.trim_color)
 
         if appearance.head_shape == "wide":
-            block(4, 7, 24, 18, appearance.casing_color)
-            block(6, 5, 20, 2, appearance.casing_color)
-            block(7, 25, 18, 2, appearance.casing_color)
-            block(8, 27, 4, 2, appearance.trim_color)
-            block(20, 27, 4, 2, appearance.trim_color)
-            block(2, 11, 2, 7, appearance.trim_color)
-            block(28, 11, 2, 7, appearance.trim_color)
+            block(3, 9, 26, 13, "#100d18")
+            block(5, 6, 22, 4, "#100d18")
+            block(7, 4, 18, 3, "#100d18")
+            block(7, 20, 18, 7, "#100d18")
+            block(5, 10, 22, 11, appearance.casing_color)
+            block(7, 8, 18, 2, appearance.casing_color)
+            block(8, 21, 16, 3, appearance.casing_color)
+            block(8, 26, 4, 2, appearance.trim_color)
+            block(20, 26, 4, 2, appearance.trim_color)
+            block(2, 10, 4, 9, "#100d18")
+            block(26, 10, 4, 9, "#100d18")
+            block(3, 11, 2, 7, appearance.trim_color)
+            block(27, 11, 2, 7, appearance.trim_color)
         else:
-            block(7, 6, 18, 2, appearance.casing_color)
-            block(5, 8, 22, 14, appearance.casing_color)
-            block(7, 22, 18, 3, appearance.casing_color)
-            block(9, 25, 4, 2, appearance.trim_color)
-            block(19, 25, 4, 2, appearance.trim_color)
+            block(5, 8, 22, 17, "#100d18")
+            block(7, 5, 18, 5, "#100d18")
+            block(9, 3, 14, 3, "#100d18")
+            block(8, 24, 16, 5, "#100d18")
+            block(7, 8, 18, 14, appearance.casing_color)
+            block(9, 6, 14, 2, appearance.casing_color)
+            block(9, 22, 14, 2, appearance.casing_color)
+            block(9, 27, 4, 2, appearance.trim_color)
+            block(19, 27, 4, 2, appearance.trim_color)
+            block(2, 10, 4, 9, "#100d18")
+            block(26, 10, 4, 9, "#100d18")
             block(3, 11, 2, 7, appearance.trim_color)
             block(27, 11, 2, 7, appearance.trim_color)
 
@@ -244,6 +315,18 @@ class CharacterWidget(QWidget):
             block(6, 7, 20, 1, appearance.trim_color)
             block(4, 9, 1, 12, appearance.trim_color)
             block(27, 9, 1, 12, appearance.trim_color)
+
+        block(9, 22, 14, 7, "#100d18")
+        block(10, 23, 12, 5, appearance.casing_color)
+        block(14, 24, 4, 2, appearance.trim_color)
+        block(4, 23, 8, 6, "#100d18")
+        block(5, 24, 6, 4, appearance.casing_color)
+        block(20, 23, 8, 6, "#100d18")
+        block(21, 24, 6, 4, appearance.casing_color)
+        block(8, 27, 7, 4, "#100d18")
+        block(17, 27, 7, 4, "#100d18")
+        block(9, 28, 5, 2, appearance.casing_color)
+        block(18, 28, 5, 2, appearance.casing_color)
 
         block(8, 10, 16, 11, appearance.trim_color)
         screen_color = (
@@ -304,12 +387,35 @@ class CharacterWidget(QWidget):
             block(28, 7 + (swing + 2) % 2, 3, 5, appearance.trim_color)
             block(10, 23 + swing % 2, 2, 3, appearance.trim_color)
             block(20, 23 + (swing + 1) % 2, 2, 3, appearance.trim_color)
-        elif motion == MotionState.BUMPING:
+        elif motion == MotionState.PUSHING:
+            if self._push_direction[1] < 0:
+                block(10, 3, 4, 6, appearance.trim_color)
+                block(18, 3, 4, 6, appearance.trim_color)
+                block(9, 23, 6, 4, appearance.trim_color)
+                block(17, 23, 6, 4, appearance.trim_color)
+            elif self._push_direction[1] > 0:
+                block(10, 20, 4, 7, appearance.trim_color)
+                block(18, 20, 4, 7, appearance.trim_color)
+                block(8, 23, 6, 4, appearance.trim_color)
+                block(18, 23, 6, 4, appearance.trim_color)
+            else:
+                block(1, 12, 4, 4, appearance.trim_color)
+                block(25, 10, 6, 3, appearance.trim_color)
+                block(26, 13, 4, 2, appearance.casing_color)
+                block(8, 24, 5, 3, appearance.trim_color)
+                block(19, 25, 5, 3, appearance.trim_color)
+        elif motion in {MotionState.BUMPING, MotionState.TRIPPING}:
             recoil = (0, 1, 0, -1)[frame]
-            block(1 + recoil, 7, 4, 3, appearance.trim_color)
-            block(27 - recoil, 7, 4, 3, appearance.trim_color)
-            block(10, 24 + frame % 2, 3, 3, appearance.trim_color)
-            block(19, 24 + (frame + 1) % 2, 3, 3, appearance.trim_color)
+            if motion == MotionState.TRIPPING:
+                block(1, 5 + frame % 2, 5, 3, appearance.trim_color)
+                block(25, 12, 5, 3, appearance.trim_color)
+                block(8 + recoil, 25, 5, 3, appearance.trim_color)
+                block(19 - recoil, 23, 5, 3, appearance.trim_color)
+            else:
+                block(1 + recoil, 7, 4, 3, appearance.trim_color)
+                block(27 - recoil, 7, 4, 3, appearance.trim_color)
+                block(10, 24 + frame % 2, 3, 3, appearance.trim_color)
+                block(19, 24 + (frame + 1) % 2, 3, 3, appearance.trim_color)
         elif motion in {MotionState.WALKING, MotionState.RUNNING}:
             stride = (0, 1, 0, -1)[frame]
             arm = (0, 1, 0, -1)[frame]
@@ -553,6 +659,7 @@ class CharacterWidget(QWidget):
 
     def _request_repaint(self) -> None:
         self._sprite_cache.clear()
+        self._collision_source_bounds = None
         self.update()
 
     def _start_blink(self) -> None:
@@ -587,6 +694,7 @@ class CharacterWidget(QWidget):
 
     def _advance_animation_frame(self) -> None:
         self._sprite_cache.clear()
+        self._collision_source_bounds = None
         if self.is_sleeping:
             self._sleep_frame_count = (self._sleep_frame_count + 1) % 15
             if self._sleep_frame_count == 0:

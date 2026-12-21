@@ -25,11 +25,11 @@ class Appearance:
     head_shape: str = "square"
     eye_style: str = "round"
     mouth_style: str = "smile"
-    accessory: str = "none"
-    casing_color: str = "#f7f4fb"
-    trim_color: str = "#a98bdb"
-    screen_color: str = "#17151d"
-    eye_color: str = "#d8b8ff"
+    accessory: str = "antenna"
+    casing_color: str = "#fffaff"
+    trim_color: str = "#9c69e8"
+    screen_color: str = "#100d18"
+    eye_color: str = "#dfbdff"
     cheek_color: str = "#ed9ec4"
     cheeks: bool = True
     palette: list[str] = field(default_factory=lambda: list(_DEFAULT_PALETTE))

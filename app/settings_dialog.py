@@ -40,6 +40,7 @@ class SettingsDialog(QDialog):
         tabs = QTabWidget(self)
         tabs.addTab(self._build_appearance_tab(), "Apparence")
         tabs.addTab(self._build_behavior_tab(), "Comportement")
+        tabs.addTab(self._build_pranks_tab(), "Bêtises")
         tabs.addTab(self._build_ai_tab(), "Compagnon")
         tabs.addTab(self._build_system_tab(), "Système")
         layout.addWidget(tabs)
@@ -164,13 +165,72 @@ class SettingsDialog(QDialog):
         form.addRow("Délai avant sommeil", self.idle_sleep_minutes)
 
         privacy = QLabel(
-            "Bertrand n'agit pas sur les fenêtres : il ne lit que leur position "
-            "et ne clique, tape, ferme ou déplace rien à ta place.",
+            "Bertrand ne lit que la position des fenêtres et ne clique, ne tape "
+            "ni ne ferme rien. Les poussées limitées ne sont possibles que si tu "
+            "les actives dans l'onglet Bêtises.",
             tab,
         )
         privacy.setWordWrap(True)
         privacy.setMaximumWidth(420)
         form.addRow(privacy)
+        return tab
+
+    def _build_pranks_tab(self) -> QWidget:
+        tab = QWidget(self)
+        form = QFormLayout(tab)
+        self.pranks = QCheckBox("Bêtises visuelles autonomes", tab)
+        self.pranks.setChecked(self._initial.pranks_enabled)
+        form.addRow("Bêtises", self.pranks)
+
+        self.prank_frequency = self._spin(
+            0, 50, self._initial.prank_frequency_percent, " %"
+        )
+        self.prank_frequency.setToolTip(
+            "Probabilité de choisir une bêtise à chaque initiative autonome."
+        )
+        form.addRow("Fréquence", self.prank_frequency)
+
+        self.prank_cooldown = self._spin(
+            1, 60, self._initial.prank_cooldown_minutes, " min"
+        )
+        self.prank_cooldown.setToolTip(
+            "Délai minimal entre deux bêtises; le profil Calme les désactive."
+        )
+        form.addRow("Délai minimal", self.prank_cooldown)
+
+        self.window_pushing = QCheckBox(
+            "Autoriser Bertrand à pousser de petites fenêtres non actives",
+            tab,
+        )
+        self.window_pushing.setChecked(self._initial.window_pushing_enabled)
+        self.window_pushing.setToolTip(
+            "Désactivé par défaut. Les fenêtres actives, maximisées et système "
+            "ne sont jamais déplacées."
+        )
+        form.addRow("Poussées réelles", self.window_pushing)
+
+        self.window_push_distance = self._spin(
+            1, 30, self._initial.window_push_distance, " px maximum"
+        )
+        form.addRow("Distance maximale", self.window_push_distance)
+
+        self.physics_debug = QCheckBox(
+            "Afficher les collisions et la position physique",
+            tab,
+        )
+        self.physics_debug.setChecked(self._initial.physics_debug)
+        form.addRow("Diagnostic physique", self.physics_debug)
+
+        note = QLabel(
+            "Les bêtises sont interrompues à la première activité de l'utilisateur. "
+            "Les poussées progressent d'un pixel à la fois, restent dans l'écran et "
+            "ne changent jamais la taille des fenêtres. La boîte de diagnostic "
+            "n'intercepte pas les clics.",
+            tab,
+        )
+        note.setWordWrap(True)
+        note.setMaximumWidth(420)
+        form.addRow(note)
         return tab
 
     def _build_ai_tab(self) -> QWidget:
@@ -277,6 +337,12 @@ class SettingsDialog(QDialog):
         values.window_reactions = self.window_reactions.isChecked()
         values.movement_speed = self.movement_speed.value()
         values.behavior_profile = str(self.behavior_profile.currentData())
+        values.pranks_enabled = self.pranks.isChecked()
+        values.prank_frequency_percent = self.prank_frequency.value()
+        values.prank_cooldown_minutes = self.prank_cooldown.value()
+        values.physics_debug = self.physics_debug.isChecked()
+        values.window_pushing_enabled = self.window_pushing.isChecked()
+        values.window_push_distance = self.window_push_distance.value()
         values.idle_sleep_enabled = self.idle_sleep.isChecked()
         values.idle_sleep_minutes = self.idle_sleep_minutes.value()
         values.reaction_rules = self._parse_reaction_rules(

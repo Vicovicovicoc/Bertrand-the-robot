@@ -18,9 +18,16 @@ from app.window import MainWindow
 from app.settings import AppSettings, SettingsStore
 from app.settings_dialog import SettingsDialog
 from character.animations import AnimationState, MotionState
-from character.behavior import BehaviorAction, BehaviorContext, BehaviorEngine
+from character.behavior import (
+    BehaviorAction,
+    BehaviorContext,
+    BehaviorEngine,
+    PrankAction,
+    PrankDirector,
+)
 from character.appearance import Appearance
 from character.character import CharacterWidget
+from character.debug_overlay import PhysicsDebugOverlay
 from character.expressions import Expression, expression_for_application
 from character.physics import DesktopBody
 from chat.input_window import CompanionInputWindow
@@ -36,6 +43,7 @@ from customization.profiles import ProfileStore
 from customization.quick_customizer import QuickCustomizerDialog
 from integrations.active_application import ActiveApplicationMonitor
 from integrations.desktop_environment import DesktopEnvironmentMonitor
+from integrations.window_interactions import WindowInteractionManager
 
 
 class FeatureTests(unittest.TestCase):
@@ -175,6 +183,12 @@ class FeatureTests(unittest.TestCase):
         dialog.ai_enabled.setChecked(False)
         dialog.autonomous_walking.setChecked(False)
         dialog.autonomous_jumping.setChecked(False)
+        dialog.pranks.setChecked(False)
+        dialog.prank_frequency.setValue(35)
+        dialog.prank_cooldown.setValue(8)
+        dialog.window_pushing.setChecked(True)
+        dialog.window_push_distance.setValue(16)
+        dialog.physics_debug.setChecked(True)
         dialog.behavior_profile.setCurrentIndex(
             dialog.behavior_profile.findData("playful")
         )
@@ -190,8 +204,125 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(values.behavior_profile, "playful")
         self.assertEqual(values.movement_speed, 90)
         self.assertEqual(values.interaction_interval_minutes, 7)
+        self.assertFalse(values.pranks_enabled)
+        self.assertEqual(values.prank_frequency_percent, 35)
+        self.assertEqual(values.prank_cooldown_minutes, 8)
+        self.assertTrue(values.window_pushing_enabled)
+        self.assertEqual(values.window_push_distance, 16)
+        self.assertTrue(values.physics_debug)
         self.assertEqual(values.idle_sleep_minutes, 12)
         dialog.close()
+
+    def test_prank_director_obeys_profile_cooldown_and_varies_actions(self) -> None:
+        rng = Mock()
+        rng.random.return_value = 0.0
+        rng.choice.side_effect = [PrankAction.DANCE, PrankAction.PEEK]
+        director = PrankDirector(rng)
+
+        self.assertIsNone(director.choose("calm", 60, now=100))
+        self.assertEqual(
+            director.choose("playful", 300, now=100),
+            PrankAction.DANCE,
+        )
+        self.assertIsNone(director.choose("playful", 300, now=399))
+        self.assertEqual(
+            director.choose("playful", 300, now=400),
+            PrankAction.PEEK,
+        )
+
+    def test_prank_director_frequency_controls_chance(self) -> None:
+        rng = Mock()
+        rng.random.side_effect = [0.0, 0.11, 0.12]
+        rng.choice.return_value = PrankAction.DANCE
+        director = PrankDirector(rng)
+
+        self.assertIsNone(
+            director.choose("playful", 0, frequency_percent=0, now=100)
+        )
+        self.assertEqual(
+            director.choose("normal", 0, frequency_percent=20, now=101),
+            PrankAction.DANCE,
+        )
+        director.reset()
+        self.assertIsNone(
+            director.choose("normal", 0, frequency_percent=20, now=102)
+        )
+
+    def test_window_push_clamps_axes_and_preserves_window_size(self) -> None:
+        original = QRect(20, 30, 40, 30)
+        work_area = QRect(0, 0, 100, 100)
+
+        right = WindowInteractionManager.calculate_target(
+            original, work_area, 50, 0, 12
+        )
+        up = WindowInteractionManager.calculate_target(
+            original, work_area, 0, -50, 12
+        )
+        clipped = WindowInteractionManager.calculate_target(
+            QRect(15, 20, 80, 60), work_area, 30, 0, 30
+        )
+
+        self.assertEqual(right, QRect(32, 30, 40, 30))
+        self.assertEqual(up, QRect(20, 18, 40, 30))
+        self.assertEqual(clipped, QRect(20, 20, 80, 60))
+        self.assertTrue(work_area.contains(clipped))
+
+    def test_physics_debug_overlay_does_not_intercept_mouse_events(self) -> None:
+        owner = QWidget()
+        overlay = PhysicsDebugOverlay(owner)
+        owner.resize(120, 132)
+        overlay.setGeometry(owner.rect())
+        overlay.set_state(
+            QRect(10, 20, 30, 40),
+            (QRect(0, 60, 120, 8), QRect(200, 200, 50, 50)),
+            QPoint(0, 0),
+        )
+
+        self.assertTrue(
+            overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        )
+        self.assertEqual(overlay._platforms, (QRect(0, 60, 120, 8),))
+        owner.close()
+
+    def test_debug_collision_points_cover_floor_side_and_ceiling(self) -> None:
+        body = QRect(10, 20, 20, 20)
+        contacts = MainWindow._collision_points(
+            body,
+            (
+                QRect(0, 40, 100, 10),
+                QRect(30, 20, 10, 20),
+                QRect(10, 10, 20, 10),
+            ),
+        )
+
+        self.assertIn(QPoint(19, 40), contacts)
+        self.assertIn(QPoint(30, 29), contacts)
+        self.assertIn(QPoint(19, 20), contacts)
+
+    def test_character_physics_box_uses_visible_sprite_coordinates(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            autonomous_enabled=False,
+            cursor_reactions=False,
+            window_reactions=False,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            window._reload_external_settings = Mock()
+            window.show()
+            self.app.processEvents()
+            window._sync_body_geometry_from_widget()
+            collision = window.character.collision_geometry()
+            top_left = window.character.mapToGlobal(collision.topLeft())
+
+            self.assertEqual(window._body.x, top_left.x())
+            self.assertEqual(window._body.y, top_left.y())
+            self.assertEqual(window._body.width, collision.width())
+            self.assertEqual(window._body.height, collision.height())
+            self.assertLess(window._body.height, window.height())
+        finally:
+            window.close()
 
     def test_companion_window_is_transparent_and_chat_is_separate(self) -> None:
         original_organization = self.app.organizationName()
@@ -293,6 +424,69 @@ class FeatureTests(unittest.TestCase):
         self.assertTrue(body.grounded)
         self.assertEqual(body.y, 80)
         self.assertEqual(body.velocity_y, 0)
+
+    def test_body_stumbles_only_when_grounded(self) -> None:
+        body = DesktopBody(x=40, y=60, width=20, height=20, grounded=True)
+
+        self.assertTrue(body.stumble(-1))
+        self.assertEqual(body.motion, MotionState.TRIPPING)
+        self.assertEqual(body.velocity_x, -75)
+        self.assertLess(body.velocity_y, 0)
+        self.assertFalse(body.stumble(1))
+
+    def test_window_push_animation_uses_the_collision_direction(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            autonomous_enabled=False,
+            cursor_reactions=False,
+            window_reactions=True,
+            window_pushing_enabled=True,
+            window_push_distance=7,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            window._body.set_position(30, 40)
+            window._body.width = 20
+            window._body.height = 20
+            right_surface = QRect(50, 30, 30, 60)
+            window._window_fragments = ((123, right_surface),)
+            window._window_rects = {123: right_surface}
+            with patch.object(window, "_safe_to_push", return_value=True):
+                window._try_push_collided_window(600, 0)
+
+            self.assertEqual(window._push_window_handle, 123)
+            self.assertEqual(window._push_direction, (1, 0))
+            self.assertEqual(window._push_remaining, 7)
+            self.assertEqual(window._body.motion, MotionState.PUSHING)
+            window._finish_window_push()
+
+            contacts = (
+                (QRect(50, 30, 30, 60), 80, 40, -600, 0, (-1, 0)),
+                (QRect(30, 30, 60, 10), 40, 40, 0, -500, (0, -1)),
+                (QRect(20, 60, 60, 30), 40, 40, 0, 500, (0, 1)),
+            )
+            for surface, x, y, velocity_x, velocity_y, expected in contacts:
+                window._body.set_position(x, y)
+                window._body.width = 20
+                window._body.height = 20
+                window._window_fragments = ((123, surface),)
+                window._window_rects = {123: surface}
+                with patch.object(window, "_safe_to_push", return_value=True):
+                    window._try_push_collided_window(velocity_x, velocity_y)
+                self.assertEqual(window._push_direction, expected)
+                window._finish_window_push()
+
+            clipped = QRect(50, 30, 20, 60)
+            window._body.set_position(30, 40)
+            window._window_fragments = ((123, clipped),)
+            window._window_rects = {123: QRect(40, 30, 40, 60)}
+            with patch.object(window, "_safe_to_push", return_value=True):
+                window._try_push_collided_window(600, 0)
+            self.assertIsNone(window._push_window_handle)
+        finally:
+            window._finish_window_push()
+            window.close()
 
     def test_body_walks_jumps_lands_and_recovers(self) -> None:
         platform = QRect(0, 80, 200, 10)
@@ -576,8 +770,10 @@ class FeatureTests(unittest.TestCase):
         monitor = DesktopEnvironmentMonitor()
         cursors: list[QPoint] = []
         windows: list[tuple[QRect, ...]] = []
+        handles: list[tuple] = []
         monitor.cursor_moved.connect(cursors.append)
         monitor.windows_changed.connect(windows.append)
+        monitor.window_handles_changed.connect(handles.append)
         with (
             patch("integrations.desktop_environment.sys.platform", "win32"),
             patch.object(monitor, "_read_cursor", return_value=(12, 24)),
@@ -591,6 +787,7 @@ class FeatureTests(unittest.TestCase):
             monitor._poll()
         self.assertEqual(cursors, [QPoint(12, 24)])
         self.assertEqual(windows, [(QRect(100, 200, 300, 400),)])
+        self.assertEqual(handles, [((1, 100, 200, 300, 400),)])
         monitor.stop()
 
     def test_window_colliders_exclude_occluded_regions(self) -> None:
@@ -627,6 +824,12 @@ class FeatureTests(unittest.TestCase):
                 window_reactions=True,
                 movement_speed=95,
                 behavior_profile="playful",
+                pranks_enabled=False,
+                prank_frequency_percent=37,
+                prank_cooldown_minutes=9,
+                physics_debug=True,
+                window_pushing_enabled=True,
+                window_push_distance=18,
                 idle_sleep_enabled=False,
                 idle_sleep_minutes=12,
                 spontaneous_interval_minutes=15,
@@ -649,6 +852,12 @@ class FeatureTests(unittest.TestCase):
             self.assertTrue(restored.window_reactions)
             self.assertEqual(restored.movement_speed, 95)
             self.assertEqual(restored.behavior_profile, "playful")
+            self.assertEqual(restored.prank_frequency_percent, 37)
+            self.assertFalse(restored.pranks_enabled)
+            self.assertEqual(restored.prank_cooldown_minutes, 9)
+            self.assertTrue(restored.physics_debug)
+            self.assertTrue(restored.window_pushing_enabled)
+            self.assertEqual(restored.window_push_distance, 18)
             self.assertFalse(restored.idle_sleep_enabled)
             self.assertEqual(restored.idle_sleep_minutes, 12)
             self.assertEqual(restored.spontaneous_interval_minutes, 15)

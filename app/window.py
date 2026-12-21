@@ -1,4 +1,5 @@
 import ctypes
+import logging
 import math
 import os
 import sys
@@ -6,7 +7,13 @@ import random
 import time
 from ctypes import wintypes
 
-from character.behavior import BehaviorAction, BehaviorContext, BehaviorEngine
+from character.behavior import (
+    BehaviorAction,
+    BehaviorContext,
+    BehaviorEngine,
+    PrankAction,
+    PrankDirector,
+)
 from PySide6.QtCore import (
     QEvent,
     QSettings,
@@ -34,6 +41,7 @@ from app.settings import SettingsStore
 from app.themes import theme_stylesheet, themed_appearance
 from character.animations import MotionState, Orientation
 from character.character import CharacterWidget
+from character.debug_overlay import PhysicsDebugOverlay
 from character.expressions import Expression, expression_for_application
 from chat.basic_responses import BasicResponseRouter
 from chat.behavior_intent import extract_intent, visible_response
@@ -49,6 +57,7 @@ from integrations.desktop_environment import (
     system_idle_seconds,
 )
 from character.physics import DesktopBody
+from integrations.window_interactions import WindowInteractionManager
 
 
 class MainWindow(QMainWindow):
@@ -59,6 +68,7 @@ class MainWindow(QMainWindow):
         self._conversation = Conversation()
         self._basic_responses = BasicResponseRouter()
         self._behavior_engine = BehaviorEngine()
+        self._prank_director = PrankDirector()
         self._backend = LocalAI(self._settings.model_path)
         self._remark_pool = RemarkPool()
         self._queued_messages: list[str] = []
@@ -71,6 +81,14 @@ class MainWindow(QMainWindow):
         self._closing_pending = False
         self._active_executable: str | None = None
         self._platforms: tuple = ()
+        self._window_fragments: tuple[tuple[int, QRect], ...] = ()
+        self._window_rects: dict[int, QRect] = {}
+        self._window_interactions = WindowInteractionManager()
+        self._push_window_handle: int | None = None
+        self._push_direction = (0, 0)
+        self._push_remaining = 0
+        self._prank_active = False
+        self._prank_hidden = False
         self._drag_offset = QPoint()
         self._last_drag_position: QPoint | None = None
         self._drag_start_position: QPoint | None = None
@@ -99,6 +117,9 @@ class MainWindow(QMainWindow):
         self.resize(120, 132)
 
         self._build_ui()
+        self._debug_overlay = PhysicsDebugOverlay(self)
+        self._debug_overlay.setGeometry(self.rect())
+        self._debug_overlay.hide()
         self.speech_bubble = SpeechBubble(self)
         self._scheduler = SpontaneousScheduler(self)
         self._scheduler.due.connect(self._on_spontaneous_due)
@@ -107,6 +128,12 @@ class MainWindow(QMainWindow):
         self._desktop_monitor = DesktopEnvironmentMonitor(parent=self)
         self._desktop_monitor.cursor_moved.connect(self._on_cursor_moved)
         self._desktop_monitor.windows_changed.connect(self._on_windows_changed)
+        self._desktop_monitor.window_handles_changed.connect(
+            self._on_window_handles_changed
+        )
+        self._desktop_monitor.full_window_rects_changed.connect(
+            self._on_full_window_rects_changed
+        )
         self._physics_timer = QTimer(self)
         self._physics_timer.setInterval(33)
         self._physics_timer.timeout.connect(self._physics_step)
@@ -116,6 +143,12 @@ class MainWindow(QMainWindow):
         self._walk_timer = QTimer(self)
         self._walk_timer.setSingleShot(True)
         self._walk_timer.timeout.connect(self._stop_walking)
+        self._prank_timer = QTimer(self)
+        self._prank_timer.setSingleShot(True)
+        self._prank_timer.timeout.connect(self._advance_prank)
+        self._push_timer = QTimer(self)
+        self._push_timer.setInterval(40)
+        self._push_timer.timeout.connect(self._push_window_step)
         self._idle_timer = QTimer(self)
         self._idle_timer.setInterval(5000)
         self._idle_timer.timeout.connect(self._check_system_idle)
@@ -132,7 +165,7 @@ class MainWindow(QMainWindow):
 
         self.character.installEventFilter(self)
         self._restore_or_place()
-        self._body.set_position(self.x(), self.y())
+        self._sync_body_geometry_from_widget()
 
     def _build_ui(self) -> None:
         container = QWidget(self)
@@ -166,6 +199,13 @@ class MainWindow(QMainWindow):
             "QMainWindow, QWidget#mainContainer { background: transparent; }"
         )
         self.setWindowTitle(self._settings.appearance.name)
+        if self._settings.physics_debug:
+            self._debug_overlay.setGeometry(self.rect())
+            self._debug_overlay.show()
+            self._debug_overlay.raise_()
+        else:
+            self._debug_overlay.hide()
+        self._refresh_debug_overlay()
 
     def _resize_for_character_scale(self) -> None:
         pixel_scale = max(
@@ -196,6 +236,8 @@ class MainWindow(QMainWindow):
             self._toggle_sleep,
         )
         menu.addAction("Parler à Bertrand…", self._show_input_window)
+        if self._prank_active:
+            menu.addAction("Arrêter la bêtise", self._cancel_prank)
         if self._worker is not None:
             menu.addAction("Annuler la réponse", self._cancel_generation)
         menu.addAction("Effacer le contexte", self._clear_context)
@@ -259,26 +301,51 @@ class MainWindow(QMainWindow):
             self._physics_timer.stop()
             self._autonomy_timer.stop()
             self._walk_timer.stop()
+            self._cancel_prank()
+            self._finish_window_push()
             return
         self._desktop_monitor.set_ignored_process_ids({os.getpid()})
-        if self._settings.cursor_reactions or self._settings.window_reactions:
+        if (
+            self._settings.cursor_reactions
+            or self._settings.window_reactions
+            or self._settings.window_pushing_enabled
+            or self._settings.pranks_enabled
+        ):
             self._desktop_monitor.start()
         else:
             self._desktop_monitor.stop()
-        if not self._settings.window_reactions:
+        if not (
+            self._settings.window_reactions
+            or self._settings.window_pushing_enabled
+        ):
             self._platforms = ()
+            self._window_fragments = ()
+            self._window_rects = {}
         self._physics_timer.start()
         if self._settings.autonomous_enabled:
             self._schedule_autonomy()
         else:
             self._autonomy_timer.stop()
             self._walk_timer.stop()
+            self._cancel_prank()
             self._body.stop()
             if self._body.motion in {MotionState.HANGING, MotionState.SWINGING}:
                 self._body.release()
             self.character.set_motion(self._body.motion)
+        if not self._settings.window_pushing_enabled:
+            self._finish_window_push()
+        if (
+            not self._settings.pranks_enabled
+            or self._settings.behavior_profile == "calm"
+        ):
+            self._cancel_prank()
 
     def _on_cursor_moved(self, position: QPoint) -> None:
+        if (
+            self._prank_active
+            and not self.frameGeometry().contains(position)
+        ):
+            self._cancel_prank()
         if not self._settings.cursor_reactions or self._body.dragging:
             return
         local = self.character.mapFromGlobal(position)
@@ -308,6 +375,8 @@ class MainWindow(QMainWindow):
             self._settings.idle_sleep_enabled
             and idle >= self._settings.idle_sleep_minutes * 60
         ):
+            self._cancel_prank()
+            self._finish_window_push()
             self.character.sleep()
             self._body.velocity_x = 0.0
             self._body.velocity_y = 0.0
@@ -320,7 +389,10 @@ class MainWindow(QMainWindow):
             self._walk_timer.stop()
 
     def _on_windows_changed(self, rectangles: object) -> None:
-        if self._settings.window_reactions and isinstance(rectangles, tuple):
+        if (
+            self._settings.window_reactions
+            or self._settings.window_pushing_enabled
+        ) and isinstance(rectangles, tuple):
             previous = self._platforms
             self._platforms = rectangles
             now = time.monotonic()
@@ -336,6 +408,41 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(1500, self._return_to_rest)
         else:
             self._platforms = ()
+            self._window_fragments = ()
+            self._window_rects = {}
+        self._refresh_debug_overlay()
+
+    def _on_window_handles_changed(self, windows: object) -> None:
+        if not isinstance(windows, tuple):
+            return
+        fragments = []
+        for item in windows:
+            if (
+                isinstance(item, tuple)
+                and len(item) == 5
+                and all(isinstance(value, int) for value in item)
+                and item[0] > 0
+                and item[3] > 0
+                and item[4] > 0
+            ):
+                fragments.append((item[0], QRect(*item[1:])))
+        self._window_fragments = tuple(fragments)
+
+    def _on_full_window_rects_changed(self, windows: object) -> None:
+        if not isinstance(windows, tuple):
+            return
+        self._window_rects = {
+            item[0]: QRect(*item[1:])
+            for item in windows
+            if (
+                isinstance(item, tuple)
+                and len(item) == 5
+                and all(isinstance(value, int) for value in item)
+                and item[0] > 0
+                and item[3] > 0
+                and item[4] > 0
+            )
+        }
 
     def _window_change_is_nearby(self, rectangles: tuple) -> bool:
         character_rect = self.frameGeometry()
@@ -365,17 +472,101 @@ class MainWindow(QMainWindow):
         )
         return self._platforms + screen_floors
 
+    def _sync_body_geometry_from_widget(self) -> QPoint:
+        collision = self.character.collision_geometry()
+        offset = self.character.mapTo(self, collision.topLeft())
+        global_position = self.mapToGlobal(offset)
+        self._body.width = collision.width()
+        self._body.height = collision.height()
+        self._body.set_position(global_position.x(), global_position.y())
+        return offset
+
+    def _move_window_to_body(self, offset: QPoint) -> None:
+        target = QPoint(
+            round(self._body.x) - offset.x(),
+            round(self._body.y) - offset.y(),
+        )
+        if target != self.pos():
+            self.move(target)
+
+    def _refresh_debug_overlay(self) -> None:
+        overlay = getattr(self, "_debug_overlay", None)
+        if overlay is None:
+            return
+        overlay.setGeometry(self.rect())
+        if not self._settings.physics_debug:
+            return
+        if self._body.width <= 0 or self._body.height <= 0:
+            self._sync_body_geometry_from_widget()
+        body_rect = QRect(
+            round(self._body.x),
+            round(self._body.y),
+            self._body.width,
+            self._body.height,
+        )
+        overlay.set_state(
+            body_rect,
+            self._physics_platforms(),
+            self.mapToGlobal(QPoint()),
+            self._collision_points(body_rect, self._physics_platforms()),
+        )
+
+    @staticmethod
+    def _collision_points(
+        body: QRect,
+        platforms: tuple[QRect, ...],
+    ) -> tuple[QPoint, ...]:
+        contacts = [QPoint(body.center().x(), body.bottom() + 1)]
+        for surface in platforms:
+            overlap_left = max(body.left(), surface.left())
+            overlap_right = min(body.right() + 1, surface.right() + 1)
+            overlap_top = max(body.top(), surface.top())
+            overlap_bottom = min(body.bottom() + 1, surface.bottom() + 1)
+            overlaps_x = overlap_left < overlap_right
+            overlaps_y = overlap_top < overlap_bottom
+            contact_x = (overlap_left + overlap_right - 1) // 2
+            contact_y = (overlap_top + overlap_bottom - 1) // 2
+            candidates = (
+                (
+                    overlaps_x
+                    and abs(body.bottom() + 1 - surface.top()) <= 1,
+                    QPoint(contact_x, surface.top()),
+                ),
+                (
+                    overlaps_x
+                    and abs(body.top() - surface.bottom() - 1) <= 1,
+                    QPoint(contact_x, body.top()),
+                ),
+                (
+                    overlaps_y
+                    and abs(body.right() + 1 - surface.left()) <= 1,
+                    QPoint(body.right() + 1, contact_y),
+                ),
+                (
+                    overlaps_y
+                    and abs(body.left() - surface.right() - 1) <= 1,
+                    QPoint(body.left(), contact_y),
+                ),
+            )
+            for touching, point in candidates:
+                if touching and point not in contacts:
+                    contacts.append(point)
+        return tuple(contacts)
+
     def _physics_step(self) -> None:
         now = time.monotonic()
         elapsed = now - self._physics_clock
         self._physics_clock = now
         if self.character.is_sleeping:
             return
+        if self._body.motion == MotionState.PUSHING:
+            self._refresh_debug_overlay()
+            return
         previous_motion = self._body.motion
-        self._body.width = self.width()
-        self._body.height = self.height()
-        if not self._body.dragging:
-            self._body.set_position(self.x(), self.y())
+        offset = self._sync_body_geometry_from_widget()
+        was_grounded = self._body.grounded
+        old_velocity_x = self._body.velocity_x
+        old_velocity_y = self._body.velocity_y
         self._body.step(
             elapsed,
             self._screen_bounds(),
@@ -386,9 +577,7 @@ class MainWindow(QMainWindow):
                 and self._settings.autonomous_climbing
             ),
         )
-        target = QPoint(round(self._body.x), round(self._body.y))
-        if target != self.pos():
-            self.move(target)
+        self._move_window_to_body(offset)
         self.character.set_motion(self._body.motion)
         if (
             previous_motion != self._body.motion
@@ -396,6 +585,13 @@ class MainWindow(QMainWindow):
         ):
             self.character.set_expression(Expression.SURPRISED)
             QTimer.singleShot(800, self._return_to_rest)
+            self._try_push_collided_window(old_velocity_x, old_velocity_y)
+        elif (
+            not was_grounded
+            and self._body.grounded
+            and old_velocity_y > 0
+        ):
+            self._try_push_collided_window(0, old_velocity_y)
         if self._body.motion in {MotionState.WALKING, MotionState.RUNNING}:
             self.character.set_facing_left(self._body.velocity_x < 0)
         elif self._body.motion == MotionState.IDLE:
@@ -413,6 +609,147 @@ class MainWindow(QMainWindow):
         if previous_motion != self._body.motion and self._body.motion == MotionState.HANGING:
             self.character.set_expression(Expression.SURPRISED)
             self._autonomy_timer.start(900)
+        self._refresh_debug_overlay()
+
+    def _try_push_collided_window(
+        self,
+        velocity_x: float,
+        velocity_y: float,
+    ) -> None:
+        if not self._settings.window_pushing_enabled or not self._safe_to_push():
+            return
+        body = QRect(
+            round(self._body.x),
+            round(self._body.y),
+            self._body.width,
+            self._body.height,
+        )
+        target: int | None = None
+        target_surface: QRect | None = None
+        direction = (0, 0)
+        for hwnd, surface in self._window_fragments:
+            full_surface = self._window_rects.get(hwnd)
+            if full_surface is None:
+                continue
+            overlaps_y = (
+                body.top() <= surface.bottom()
+                and body.bottom() >= surface.top()
+            )
+            overlaps_x = (
+                body.left() <= surface.right()
+                and body.right() >= surface.left()
+            )
+            if (
+                velocity_x > 0
+                and abs(body.right() + 1 - full_surface.left()) <= 1
+                and surface.left() == full_surface.left()
+                and overlaps_y
+            ):
+                target, target_surface, direction = hwnd, full_surface, (1, 0)
+                break
+            if (
+                velocity_x < 0
+                and abs(body.left() - full_surface.right() - 1) <= 1
+                and surface.right() == full_surface.right()
+                and overlaps_y
+            ):
+                target, target_surface, direction = hwnd, full_surface, (-1, 0)
+                break
+            if (
+                velocity_y > 0
+                and abs(body.bottom() + 1 - full_surface.top()) <= 1
+                and surface.top() == full_surface.top()
+                and overlaps_x
+            ):
+                target, target_surface, direction = hwnd, full_surface, (0, 1)
+                break
+            if (
+                velocity_y < 0
+                and abs(body.top() - full_surface.bottom() - 1) <= 1
+                and surface.bottom() == full_surface.bottom()
+                and overlaps_x
+            ):
+                target, target_surface, direction = hwnd, full_surface, (0, -1)
+                break
+        if target is None or target_surface is None:
+            return
+        self._push_window_handle = target
+        self._push_direction = direction
+        self._push_remaining = self._settings.window_push_distance
+        self.character.set_push_direction(*direction)
+        self.character.set_facing_left(direction[0] < 0)
+        self.character.set_expression(Expression.THINKING)
+        self._body.motion = MotionState.PUSHING
+        self.character.set_motion(MotionState.PUSHING)
+        offset = self._sync_body_geometry_from_widget()
+        if direction[0] > 0:
+            self._body.x = target_surface.left() - self._body.width
+        elif direction[0] < 0:
+            self._body.x = target_surface.right() + 1
+        elif direction[1] > 0:
+            self._body.y = target_surface.top() - self._body.height
+        else:
+            self._body.y = target_surface.bottom() + 1
+        self._move_window_to_body(offset)
+        self._push_timer.start()
+
+    def _safe_to_push(self) -> bool:
+        return (
+            sys.platform == "win32"
+            and self._settings.window_pushing_enabled
+            and not self.character.is_sleeping
+            and not self._body.dragging
+            and self._worker is None
+            and not self._input_window.isVisible()
+            and not self._window_interactions.mouse_button_down()
+            and system_idle_seconds() >= 3.0
+        )
+
+    def _push_window_step(self) -> None:
+        if (
+            self._push_window_handle is None
+            or self._push_remaining <= 0
+            or not self._safe_to_push()
+        ):
+            self._finish_window_push()
+            return
+        try:
+            moved_x, moved_y = self._window_interactions.move_window(
+                self._push_window_handle,
+                self._push_direction[0],
+                self._push_direction[1],
+                1,
+            )
+        except OSError as error:
+            logging.warning("Bertrand n'a pas pu pousser la fenêtre : %s", error)
+            self._finish_window_push()
+            return
+        if moved_x == 0 and moved_y == 0:
+            self._finish_window_push()
+            return
+        self._body.x += moved_x
+        self._body.y += moved_y
+        self._push_remaining -= max(abs(moved_x), abs(moved_y))
+        offset = self.character.mapTo(
+            self,
+            self.character.collision_geometry().topLeft(),
+        )
+        self._move_window_to_body(offset)
+        self._refresh_debug_overlay()
+        if self._push_remaining <= 0:
+            self._finish_window_push()
+
+    def _finish_window_push(self) -> None:
+        self._push_timer.stop()
+        self._push_window_handle = None
+        self._push_remaining = 0
+        self.character.set_push_direction(0, 0)
+        if self._body.motion == MotionState.PUSHING:
+            self._body.motion = MotionState.IDLE
+            self._body.velocity_x = 0.0
+            self._body.velocity_y = 0.0
+            self.character.set_motion(MotionState.IDLE)
+            self._return_to_rest()
 
     def _decide_at_edge(self) -> None:
         if self.character.is_sleeping or not self._body.grounded:
@@ -523,8 +860,31 @@ class MainWindow(QMainWindow):
             self._autonomy_timer.start(delay)
 
     def _autonomous_action(self) -> None:
-        if not self._settings.autonomous_enabled or self.character.is_sleeping or self._body.dragging:
+        if (
+            not self._settings.autonomous_enabled
+            or self.character.is_sleeping
+            or self._body.dragging
+            or self._worker is not None
+            or self._input_window.isVisible()
+            or self._prank_active
+            or self._push_timer.isActive()
+        ):
+            if self._settings.autonomous_enabled and not self.character.is_sleeping:
+                self._autonomy_timer.start(10_000)
             return
+        if system_idle_seconds() < 3.0:
+            self._autonomy_timer.start(10_000)
+            return
+        if self._settings.pranks_enabled:
+            prank = self._prank_director.choose(
+                self._settings.behavior_profile,
+                self._settings.prank_cooldown_minutes * 60,
+                self._settings.prank_frequency_percent,
+            )
+            if prank is not None:
+                self._execute_prank(prank)
+                self._schedule_autonomy()
+                return
         action = self._behavior_engine.choose(
             self._settings.behavior_profile,
             BehaviorContext(
@@ -582,6 +942,71 @@ class MainWindow(QMainWindow):
         if self._settings.autonomous_enabled:
             self._schedule_autonomy()
 
+    def _execute_prank(self, prank: PrankAction) -> None:
+        if (
+            self._prank_active
+            or not self._settings.pranks_enabled
+            or self._settings.behavior_profile == "calm"
+            or self.character.is_sleeping
+            or self._body.dragging
+            or not self._body.grounded
+            or self._body.motion not in {MotionState.IDLE, MotionState.RECOVERING}
+            or self._worker is not None
+            or self._input_window.isVisible()
+        ):
+            return
+        self._prank_active = True
+        if prank == PrankAction.DANCE:
+            self.character.set_expression(Expression.DANCE)
+            self._prank_timer.start(2200)
+        elif prank == PrankAction.STUMBLE:
+            direction = self._last_walk_direction or random.choice((-1, 1))
+            if not self._body.stumble(direction):
+                self._prank_active = False
+                return
+            self.character.set_expression(Expression.SURPRISED)
+            self.character.set_motion(MotionState.TRIPPING)
+            self.character.set_facing_left(direction < 0)
+            self._prank_timer.start(1300)
+        elif prank == PrankAction.PEEK:
+            self.character.set_orientation(Orientation.THREE_QUARTER)
+            self.character.set_expression(Expression.CURIOUS)
+            self.character.look_towards(random.choice((-1, 1)))
+            self._prank_timer.start(1500)
+        elif prank == PrankAction.DISAPPEAR:
+            self._prank_hidden = True
+            self.character.set_temporarily_hidden(True)
+            self._prank_timer.start(450)
+
+    def _advance_prank(self) -> None:
+        if not self._prank_active:
+            return
+        if self._prank_hidden:
+            self._prank_hidden = False
+            self.character.set_temporarily_hidden(False)
+            self.character.set_expression(Expression.CURIOUS)
+            self._prank_timer.start(850)
+            return
+        self._finish_prank()
+
+    def _finish_prank(self) -> None:
+        self._prank_timer.stop()
+        self._prank_active = False
+        self._prank_hidden = False
+        self.character.set_temporarily_hidden(False)
+        if self._body.motion == MotionState.TRIPPING and self._body.grounded:
+            self._body.motion = MotionState.IDLE
+        self._return_to_rest()
+
+    def _cancel_prank(self) -> None:
+        if not self._prank_active and not self._prank_hidden:
+            return
+        self._prank_timer.stop()
+        self._prank_active = False
+        self._prank_hidden = False
+        self.character.set_temporarily_hidden(False)
+        self._return_to_rest()
+
     def _stop_walking(self) -> None:
         self._body.stop()
         self.character.set_motion(self._body.motion)
@@ -624,6 +1049,7 @@ class MainWindow(QMainWindow):
         return expression_for_application(self._active_executable) or Expression.REST
 
     def _toggle_sleep(self) -> None:
+        self._cancel_prank()
         if self.character.is_sleeping:
             self.character.wake()
             if not self._settings.silent:
@@ -646,6 +1072,7 @@ class MainWindow(QMainWindow):
                 self._worker.requestInterruption()
 
     def _send_message(self, message: str) -> None:
+        self._cancel_prank()
         message = message.strip()
         if not message:
             return
@@ -921,6 +1348,7 @@ class MainWindow(QMainWindow):
     def eventFilter(self, watched: QObject, event) -> bool:
         if watched is self.character:
             if event.type() == QEvent.Type.MouseButtonPress:
+                self._cancel_prank()
                 if event.button() == Qt.MouseButton.RightButton:
                     self._show_context_menu(event.globalPosition().toPoint())
                     return True
@@ -956,7 +1384,12 @@ class MainWindow(QMainWindow):
                 self._last_drag_position = position
                 self._last_drag_time = time.monotonic()
                 self.move(target)
-                self._body.set_position(target.x(), target.y())
+                collision = self.character.collision_geometry()
+                offset = self.character.mapTo(self, collision.topLeft())
+                self._body.set_position(
+                    target.x() + offset.x(),
+                    target.y() + offset.y(),
+                )
                 event.accept()
                 return True
 
@@ -1008,6 +1441,8 @@ class MainWindow(QMainWindow):
             self._physics_timer.stop()
             self._autonomy_timer.stop()
             self._walk_timer.stop()
+            self._prank_timer.stop()
+            self._push_timer.stop()
             self._idle_timer.stop()
             self._settings_refresh_timer.stop()
             self.status_label.setText("Arrêt de Bertrand en cours…")
@@ -1021,6 +1456,8 @@ class MainWindow(QMainWindow):
         self._physics_timer.stop()
         self._autonomy_timer.stop()
         self._walk_timer.stop()
+        self._prank_timer.stop()
+        self._push_timer.stop()
         self._idle_timer.stop()
         self._settings_refresh_timer.stop()
         self._input_window.hide()

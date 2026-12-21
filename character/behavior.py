@@ -1,4 +1,5 @@
 import random
+import time
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
@@ -12,6 +13,13 @@ class BehaviorAction(str, Enum):
     LOOK_AROUND = "look_around"
     CLIMB = "climb"
     SWING = "swing"
+
+
+class PrankAction(str, Enum):
+    DANCE = "dance"
+    STUMBLE = "stumble"
+    PEEK = "peek"
+    DISAPPEAR = "disappear"
 
 
 @dataclass(frozen=True)
@@ -124,3 +132,52 @@ class BehaviorEngine:
             return BehaviorAction(suggestion)
         except (TypeError, ValueError):
             return None
+
+
+class PrankDirector:
+    _ACTIONS = (
+        PrankAction.DANCE,
+        PrankAction.STUMBLE,
+        PrankAction.PEEK,
+        PrankAction.DISAPPEAR,
+    )
+    _PROFILE_FACTOR = {"calm": 0.0, "normal": 0.6, "playful": 2.0}
+
+    def __init__(self, rng: random.Random | None = None) -> None:
+        self._rng = rng or random.Random()
+        self._last_started: float | None = None
+        self._recent: deque[PrankAction] = deque(maxlen=2)
+
+    def choose(
+        self,
+        profile: str,
+        cooldown_seconds: float,
+        frequency_percent: int = 20,
+        now: float | None = None,
+    ) -> PrankAction | None:
+        if profile not in self._PROFILE_FACTOR:
+            raise ValueError(f"Profil comportemental inconnu : {profile}")
+        if not 0 <= frequency_percent <= 50:
+            raise ValueError("La fréquence des bêtises doit rester entre 0 et 50 %.")
+        moment = time.monotonic() if now is None else now
+        if (
+            self._last_started is not None
+            and moment - self._last_started < cooldown_seconds
+        ):
+            return None
+        chance = min(
+            1.0,
+            frequency_percent / 100 * self._PROFILE_FACTOR[profile],
+        )
+        if self._rng.random() >= chance:
+            return None
+        candidates = [action for action in self._ACTIONS if action not in self._recent]
+        if not candidates:
+            candidates = list(self._ACTIONS)
+        action = self._rng.choice(candidates)
+        self._last_started = moment
+        self._recent.append(action)
+        return action
+
+    def reset(self) -> None:
+        self._last_started = None

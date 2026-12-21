@@ -165,6 +165,35 @@ class CharacterWidgetTests(unittest.TestCase):
         self.assertNotEqual(rest_pose, character.render_sprite())
         character.close()
 
+    def test_reference_design_uses_antenna_and_opaque_collision_bounds(self) -> None:
+        character = CharacterWidget()
+        character.resize(120, 120)
+
+        self.assertEqual(character.appearance.accessory, "antenna")
+        self.assertEqual(
+            character.render_sprite().pixelColor(15, 1).name(),
+            character.appearance.eye_color,
+        )
+        collision = character.collision_geometry()
+        sprite = character.sprite_geometry()
+        self.assertLess(collision.bottom(), sprite.bottom())
+        self.assertLess(collision.height(), sprite.height())
+        self.assertGreater(collision.height(), 0)
+        character.close()
+
+    def test_pushing_and_stumbling_have_distinct_pixel_poses(self) -> None:
+        character = CharacterWidget()
+        rest_pose = character.render_sprite()
+
+        character.set_motion(MotionState.PUSHING)
+        pushing = character.render_sprite()
+        character.set_motion(MotionState.TRIPPING)
+        tripping = character.render_sprite()
+
+        self.assertNotEqual(rest_pose, pushing)
+        self.assertNotEqual(pushing, tripping)
+        character.close()
+
 
 if __name__ == "__main__":
     unittest.main()
