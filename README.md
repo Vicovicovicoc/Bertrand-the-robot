@@ -1,5 +1,8 @@
 # Bertrand Desktop
 
+Bertrand is a little robot powered by a local AI model, designed to assist
+you and brighten up your day.
+
 Bertrand est un compagnon de bureau en pixel art, développé pour Windows avec
 une cible macOS expérimentale. L'application reste locale : elle ne lit ni le
 contenu des fenêtres ni les frappes clavier, et n'envoie pas les conversations
