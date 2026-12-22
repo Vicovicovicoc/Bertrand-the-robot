@@ -19,7 +19,7 @@ class PrankAction(str, Enum):
     DANCE = "dance"
     STUMBLE = "stumble"
     PEEK = "peek"
-    DISAPPEAR = "disappear"
+    WAVE = "wave"
 
 
 @dataclass(frozen=True)
@@ -139,7 +139,7 @@ class PrankDirector:
         PrankAction.DANCE,
         PrankAction.STUMBLE,
         PrankAction.PEEK,
-        PrankAction.DISAPPEAR,
+        PrankAction.WAVE,
     )
     _PROFILE_FACTOR = {"calm": 0.0, "normal": 0.6, "playful": 2.0}
 

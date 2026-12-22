@@ -84,10 +84,13 @@ et les modules Qt non utilisés ne sont pas nécessaires.
   logiques de Qt, et non le rectangle plus grand de la fenêtre transparente.
   L'overlay optionnel des réglages affiche la boîte, le point de contact, les
   plateformes locales et la position physique sans intercepter les clics.
-- Bertrand peut faire quelques bêtises visuelles hors ligne (petite danse,
-  trébuchement simulé, regard curieux ou disparition-éclair). Le profil Calme
-  n'en déclenche pas; l'option et le délai minimal sont réglables. Une activité
-  utilisateur interrompt ces animations.
+- Le sprite pixel art par défaut reprend le robot du nouveau visuel fourni;
+  ses expressions et ses gestes restent animés indépendamment. Bertrand peut
+  faire quelques bêtises visuelles hors ligne (petite danse, trébuchement
+  simulé, regard curieux ou signe de la main). Le profil Calme n'en déclenche
+  pas; l'option, la fréquence et le délai minimal sont réglables. Une activité
+  utilisateur interrompt ces animations; aucune bêtise ne masque désormais
+  Bertrand.
 - Les poussées réelles de fenêtres sont désactivées par défaut. Si elles sont
   explicitement activées, Bertrand ne pousse qu'une fenêtre non active et non
   maximisée, un pixel à la fois, dans la zone de travail de son écran, avec une
@@ -99,10 +102,10 @@ et les modules Qt non utilisés ne sont pas nécessaires.
   autonomie, marche, course, sauts, escalade, curseur, observation des fenêtres,
   vitesse, fréquence des initiatives, sommeil et profils Calme/Normal/Farceur.
 - En veille, Bertrand dort dans un lit pixel art avec des « Z » qui flottent.
-- Le visuel par défaut reprend l'antenne violette et les tons du nouveau
-  concept fourni, conservé dans `assets\bertrand-v2-concept.png`. Les animations
-  existantes sont réutilisées; les poses de poussée et de trébuchement sont
-  ajoutées au moteur indépendant de l'IA.
+- Le sprite isolé du robot du nouveau concept est conservé dans
+  `assets\bertrand-default.png`, avec la planche d'origine dans
+  `assets\bertrand-v2-concept.png`. Le build Windows embarque le sprite;
+  expressions, clignements et poses restent animés par le moteur local.
 - Paramètres et personnalisation dans une application séparée; les menus ont
   des bordures nettes et carrées façon pixel art.
 - Réponses hors ligne intégrées pour les salutations, l'heure, la date, les

@@ -1,5 +1,8 @@
+import logging
 import random
+import sys
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QRect, QTimer, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
@@ -35,7 +38,6 @@ class CharacterWidget(QWidget):
         self._app_animation_frame = 0
         self._sleep_frame_count = 0
         self._being_dragged = False
-        self._temporarily_hidden = False
         self._push_direction = (0, 0)
         self._facing_left = False
         self._idle_gesture: str | None = None
@@ -45,6 +47,7 @@ class CharacterWidget(QWidget):
         self._speed = 1.0
         self._size_scale = 1.0
         self._sprite_cache: dict[bool, QImage] = {}
+        self._reference_sprite = self._load_reference_sprite()
         self._collision_source_bounds: QRect | None = None
         self._animation_accumulator = 0.0
         self._last_animation_time = time.monotonic()
@@ -140,6 +143,13 @@ class CharacterWidget(QWidget):
                 self._gesture_ticks = 0
             self._request_repaint()
 
+    def play_wave(self) -> None:
+        if self.is_sleeping:
+            return
+        self.set_motion(MotionState.IDLE)
+        self.set_expression(Expression.REST)
+        self._begin_idle_gesture("wave")
+
     def set_orientation(self, orientation: Orientation) -> None:
         if self.animation.orientation != orientation:
             self.animation.set_orientation(orientation)
@@ -147,7 +157,7 @@ class CharacterWidget(QWidget):
             self._request_repaint()
 
     def contains_character_point(self, position) -> bool:
-        if self._temporarily_hidden or not self.isVisible():
+        if not self.isVisible():
             return False
         geometry = self.sprite_geometry()
         if not geometry.contains(position):
@@ -191,11 +201,6 @@ class CharacterWidget(QWidget):
             round(source.height() * scale_y),
         )
 
-    def set_temporarily_hidden(self, hidden: bool) -> None:
-        if self._temporarily_hidden != hidden:
-            self._temporarily_hidden = hidden
-            self.update()
-
     def sleep(self) -> None:
         self.animation.sleep()
         self._facing_left = False
@@ -231,7 +236,10 @@ class CharacterWidget(QWidget):
         sprite.fill(Qt.GlobalColor.transparent)
         painter = QPainter(sprite)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-        self._draw_robot(painter, brightness)
+        if self._uses_reference_sprite():
+            self._draw_reference_robot(painter, brightness)
+        else:
+            self._draw_robot(painter, brightness)
         self._draw_pixel_overrides(painter, self.appearance, brightness)
         painter.end()
         if self._facing_left:
@@ -249,14 +257,201 @@ class CharacterWidget(QWidget):
 
     def paintEvent(self, event) -> None:
         del event
-        if self._temporarily_hidden:
-            return
         target = self.sprite_geometry()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
         painter.drawImage(target, self.render_sprite(brightness=True))
         painter.end()
+
+    @staticmethod
+    def _load_reference_sprite() -> QImage | None:
+        bundle_root = getattr(sys, "_MEIPASS", None)
+        project_root = (
+            Path(bundle_root)
+            if bundle_root
+            else Path(__file__).resolve().parents[1]
+        )
+        sprite_path = project_root / "assets" / "bertrand-default.png"
+        sprite = QImage(str(sprite_path))
+        if sprite.isNull():
+            logging.warning("Le sprite Bertrand est introuvable : %s", sprite_path)
+            return None
+        dimensions = sprite.size()
+        if (
+            dimensions.width() != CharacterWidget.GRID_SIZE
+            or dimensions.height() != CharacterWidget.GRID_SIZE
+        ):
+            logging.warning("Dimensions inattendues pour le sprite Bertrand : %s", sprite_path)
+            return None
+        return sprite
+
+    def _uses_reference_sprite(self) -> bool:
+        appearance = self.appearance
+        return (
+            self._reference_sprite is not None
+            and not self.is_sleeping
+            and self.animation.orientation != Orientation.BACK
+            and appearance.head_shape == "square"
+            and appearance.eye_style == "round"
+            and appearance.mouth_style == "smile"
+            and appearance.accessory == "antenna"
+            and appearance.cheeks
+            and not appearance.pixels
+            and appearance.casing_color in {"#fffaff", "#f7f4fb"}
+            and appearance.trim_color in {"#9c69e8", "#a98bdb"}
+            and appearance.screen_color in {"#100d18", "#17151d"}
+            and appearance.eye_color in {"#dfbdff", "#d8b8ff"}
+        )
+
+    def _draw_reference_robot(
+        self,
+        painter: QPainter,
+        apply_brightness: bool,
+    ) -> None:
+        reference_sprite = self._reference_sprite
+        if reference_sprite is None:
+            return
+        sprite = QImage(reference_sprite)
+        if apply_brightness and self._brightness != 1.0:
+            for y in range(sprite.height()):
+                for x in range(sprite.width()):
+                    color = sprite.pixelColor(x, y)
+                    if color.alpha() == 0:
+                        continue
+                    color.setRed(min(255, int(color.red() * self._brightness)))
+                    color.setGreen(min(255, int(color.green() * self._brightness)))
+                    color.setBlue(min(255, int(color.blue() * self._brightness)))
+                    sprite.setPixelColor(x, y, color)
+        painter.drawImage(0, 0, sprite)
+
+        def block(x: int, y: int, width: int, height: int, color: str) -> None:
+            painter.fillRect(
+                x,
+                y,
+                width,
+                height,
+                self._color(color, apply_brightness),
+            )
+
+        appearance = self.appearance
+        block(12, 8, 15, 10, appearance.screen_color)
+        expression = self.animation.expression
+        eye_y = 11 + self._gaze_y
+        if expression == Expression.DANCE:
+            eye_y += self._pose_frame % 2
+            block(14, eye_y + 3, 3, 1, appearance.eye_color)
+            block(22, eye_y + 3, 3, 1, appearance.eye_color)
+        elif expression == Expression.HAPPY:
+            block(14, eye_y + 3, 3, 1, appearance.eye_color)
+            block(22, eye_y + 3, 3, 1, appearance.eye_color)
+        elif expression == Expression.ANGRY:
+            block(14, eye_y + 2, 3, 3, appearance.eye_color)
+            block(22, eye_y + 2, 3, 3, appearance.eye_color)
+            block(13, eye_y, 4, 1, appearance.trim_color)
+            block(22, eye_y, 4, 1, appearance.trim_color)
+        elif expression in {Expression.SAD, Expression.TIRED}:
+            block(14, eye_y + 3, 3, 2, appearance.eye_color)
+            block(22, eye_y + 3, 3, 2, appearance.eye_color)
+            block(13, eye_y + 2, 4, 1, appearance.trim_color)
+            block(22, eye_y + 2, 4, 1, appearance.trim_color)
+        elif expression == Expression.CONFUSED:
+            block(14, eye_y, 3, 5, appearance.eye_color)
+            block(22, eye_y + 1, 3, 4, appearance.eye_color)
+        elif expression == Expression.CURIOUS:
+            block(14, eye_y - 1, 3, 6, appearance.eye_color)
+            block(22, eye_y, 3, 5, appearance.eye_color)
+        elif expression == Expression.THINKING:
+            block(14 + self._gaze, eye_y, 3, 5, appearance.eye_color)
+            block(22 - self._gaze, eye_y, 3, 5, appearance.eye_color)
+            block(13, eye_y - 2, 4, 1, appearance.trim_color)
+        elif self._blink:
+            block(14, eye_y + 4, 3, 1, appearance.eye_color)
+            block(22, eye_y + 4, 3, 1, appearance.eye_color)
+        else:
+            eye_height = 6 if expression == Expression.SURPRISED else 5
+            left_eye = 14 + self._gaze
+            right_eye = 22 + self._gaze
+            block(left_eye, eye_y, 3, eye_height, appearance.eye_color)
+            block(right_eye, eye_y, 3, eye_height, appearance.eye_color)
+            block(left_eye + 1, eye_y + 1, 1, 2, "#fff8ff")
+            block(right_eye + 1, eye_y + 1, 1, 2, "#fff8ff")
+
+        if appearance.cheeks:
+            block(11, 16, 2, 1, appearance.cheek_color)
+            block(26, 16, 2, 1, appearance.cheek_color)
+        if expression == Expression.SURPRISED:
+            block(18, 16, 3, 3, appearance.eye_color)
+            block(19, 17, 1, 1, appearance.screen_color)
+        elif expression == Expression.SAD:
+            block(18, 17, 3, 1, appearance.eye_color)
+            block(18, 16, 1, 1, appearance.eye_color)
+            block(20, 16, 1, 1, appearance.eye_color)
+        elif expression == Expression.ANGRY:
+            block(18, 16, 3, 1, appearance.eye_color)
+            block(18, 17, 1, 1, appearance.eye_color)
+            block(20, 17, 1, 1, appearance.eye_color)
+        elif expression == Expression.CONFUSED:
+            block(19, 16, 1, 2, appearance.eye_color)
+        elif expression == Expression.TIRED:
+            block(18, 17, 3, 1, appearance.eye_color)
+        elif expression in {Expression.HAPPY, Expression.DANCE}:
+            block(18, 17, 3, 1, appearance.eye_color)
+            block(17, 16, 1, 1, appearance.eye_color)
+            block(21, 16, 1, 1, appearance.eye_color)
+        else:
+            block(18, 17, 3, 1, appearance.eye_color)
+
+        motion = self.animation.motion
+        frame = self._pose_frame
+        if expression == Expression.GAMER:
+            block(13 + frame % 2, 20, 2, 1, appearance.trim_color)
+            block(17, 20, 2, 1, appearance.eye_color)
+        elif expression == Expression.FOCUSED:
+            scan_x = 12 + self._app_animation_frame // 4 % 13
+            block(scan_x, 18, 1, 1, appearance.eye_color)
+
+        if self._being_dragged:
+            block(1, 7 + frame % 2, 4, 5, appearance.trim_color)
+            block(27, 8 + (frame + 1) % 2, 4, 5, appearance.trim_color)
+        elif motion == MotionState.PUSHING:
+            block(1, 13, 5, 3, appearance.trim_color)
+            block(26, 11, 5, 3, appearance.trim_color)
+        elif motion in {MotionState.WALKING, MotionState.RUNNING}:
+            offset = (0, 1, 0, -1)[frame]
+            block(8 + offset, 27, 4, 3, appearance.trim_color)
+            block(21 - offset, 27, 4, 3, appearance.trim_color)
+        elif motion == MotionState.TRIPPING:
+            block(1, 7 + frame % 2, 5, 3, appearance.trim_color)
+            block(26, 15, 5, 3, appearance.trim_color)
+        elif motion == MotionState.BUMPING:
+            recoil = (0, 1, 0, -1)[frame]
+            block(1 + recoil, 7, 4, 3, appearance.trim_color)
+            block(27 - recoil, 7, 4, 3, appearance.trim_color)
+        elif motion == MotionState.JUMPING:
+            block(1, 7, 4, 2, appearance.trim_color)
+            block(27, 7, 4, 2, appearance.trim_color)
+            block(9, 27, 3, 2, appearance.trim_color)
+            block(20, 27, 3, 2, appearance.trim_color)
+        elif motion == MotionState.FALLING:
+            block(0, 11, 5, 2, appearance.trim_color)
+            block(27, 11, 5, 2, appearance.trim_color)
+        elif motion in {MotionState.LANDING, MotionState.RECOVERING}:
+            block(2, 17, 4, 2, appearance.trim_color)
+            block(26, 17, 4, 2, appearance.trim_color)
+        elif motion == MotionState.HANGING:
+            block(12, 2, 6, 5, appearance.trim_color)
+            block(25, 13, 5, 3, appearance.trim_color)
+        elif motion == MotionState.CLIMBING:
+            block(2, 5 + frame % 2, 5, 7, appearance.trim_color)
+            block(26, 4 + (frame + 1) % 2, 5, 7, appearance.trim_color)
+        elif motion == MotionState.SWINGING:
+            block(2, 5 + frame % 2, 5, 7, appearance.trim_color)
+            block(26, 5 + (frame + 1) % 2, 5, 7, appearance.trim_color)
+        elif motion == MotionState.IDLE and self._idle_gesture == "wave" and frame % 2 == 0:
+            block(1, 6, 4, 2, appearance.trim_color)
+            block(2, 8, 3, 2, appearance.trim_color)
+            block(3, 10, 2, 2, appearance.trim_color)
 
     def _draw_robot(self, painter: QPainter, apply_brightness: bool) -> None:
         appearance = self.appearance

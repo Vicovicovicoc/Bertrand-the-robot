@@ -219,6 +219,8 @@ class FeatureTests(unittest.TestCase):
         rng.choice.side_effect = [PrankAction.DANCE, PrankAction.PEEK]
         director = PrankDirector(rng)
 
+        self.assertIn(PrankAction.WAVE, director._ACTIONS)
+        self.assertNotIn("disappear", {action.value for action in director._ACTIONS})
         self.assertIsNone(director.choose("calm", 60, now=100))
         self.assertEqual(
             director.choose("playful", 300, now=100),
@@ -247,6 +249,43 @@ class FeatureTests(unittest.TestCase):
         self.assertIsNone(
             director.choose("normal", 0, frequency_percent=20, now=102)
         )
+
+    def test_wave_prank_keeps_the_character_sprite_visible(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            autonomous_enabled=False,
+            cursor_reactions=False,
+            window_reactions=False,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            window._body.grounded = True
+            window._body.motion = MotionState.IDLE
+            window._execute_prank(PrankAction.WAVE)
+
+            sprite = window.character.render_sprite()
+            opaque_pixels = sum(
+                sprite.pixelColor(x, y).alpha() > 0
+                for y in range(sprite.height())
+                for x in range(sprite.width())
+            )
+            self.assertTrue(window._prank_active)
+            self.assertEqual(window.character._idle_gesture, "wave")
+            self.assertGreater(opaque_pixels, 700)
+
+            window._finish_prank()
+            visible_after = window.character.render_sprite()
+            self.assertGreater(
+                sum(
+                    visible_after.pixelColor(x, y).alpha() > 0
+                    for y in range(sprite.height())
+                    for x in range(sprite.width())
+                ),
+                700,
+            )
+        finally:
+            window.close()
 
     def test_window_push_clamps_axes_and_preserves_window_size(self) -> None:
         original = QRect(20, 30, 40, 30)
@@ -321,6 +360,27 @@ class FeatureTests(unittest.TestCase):
             self.assertEqual(window._body.width, collision.width())
             self.assertEqual(window._body.height, collision.height())
             self.assertLess(window._body.height, window.height())
+        finally:
+            window.close()
+
+    def test_companion_window_is_clamped_into_available_screen_area(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            autonomous_enabled=False,
+            cursor_reactions=False,
+            window_reactions=False,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            window.move(-500, -500)
+            window._keep_window_on_screen()
+
+            screen = self.app.primaryScreen()
+            self.assertIsNotNone(screen)
+            self.assertTrue(
+                screen.availableGeometry().contains(window.frameGeometry())
+            )
         finally:
             window.close()
 
@@ -424,6 +484,15 @@ class FeatureTests(unittest.TestCase):
         self.assertTrue(body.grounded)
         self.assertEqual(body.y, 80)
         self.assertEqual(body.velocity_y, 0)
+
+    def test_desktop_physics_recovers_character_spawned_above_screen(self) -> None:
+        screen = QRect(0, 0, 200, 200)
+        body = DesktopBody(x=50, y=-120, width=20, height=20)
+
+        body.step(1 / 30, screen, screen_areas=(screen,))
+
+        self.assertGreaterEqual(body.y, screen.top())
+        self.assertLess(body.y, screen.bottom())
 
     def test_body_stumbles_only_when_grounded(self) -> None:
         body = DesktopBody(x=40, y=60, width=20, height=20, grounded=True)
@@ -744,6 +813,44 @@ class FeatureTests(unittest.TestCase):
         body.step(0.05, QRect(0, 0, 200, 200))
         self.assertEqual((body.x, body.y), (40, 30))
         self.assertEqual(body.velocity_y, 100)
+
+    def test_physics_keeps_body_position_after_manual_move(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            autonomous_enabled=False,
+            cursor_reactions=False,
+            window_reactions=False,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            window._physics_timer.stop()
+            window._sync_body_geometry_from_widget()
+            window._body.x += 20
+            expected_x = window._body.x
+            window._body.motion = MotionState.HANGING
+            with patch.object(window, "_keep_window_on_screen"):
+                window._physics_step()
+            self.assertEqual(window._body.x, expected_x)
+        finally:
+            window.close()
+
+    def test_silent_mode_does_not_disable_autonomous_behaviors(self) -> None:
+        settings = AppSettings(
+            application_reactions=False,
+            autonomous_enabled=True,
+            cursor_reactions=False,
+            window_reactions=False,
+            silent=True,
+        )
+        with patch("app.window.SettingsStore.load", return_value=settings):
+            window = MainWindow()
+        try:
+            window._autonomy_timer.stop()
+            window._schedule_autonomy()
+            self.assertTrue(window._autonomy_timer.isActive())
+        finally:
+            window.close()
 
     def test_desktop_companion_sleeps_and_wakes_on_system_activity(self) -> None:
         settings = AppSettings(

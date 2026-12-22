@@ -23,13 +23,13 @@ if errorlevel 1 (
     set "AI_ARGS=--collect-all llama_cpp"
 )
 
-"%PYTHON%" -m PyInstaller --noconfirm --windowed --onefile --name Bertrand --distpath .\dist\release --workpath .\build\BertrandCmdRelease %AI_ARGS% main.py
+"%PYTHON%" -m PyInstaller --noconfirm --windowed --onefile --name Bertrand --distpath .\dist\release --workpath .\build\BertrandCmdRelease --add-data "%~dp0assets\bertrand-default.png;assets" %AI_ARGS% main.py
 if errorlevel 1 (
     echo ERROR: Bertrand.exe build failed.
     exit /b 1
 )
 
-"%PYTHON%" -m PyInstaller --noconfirm --windowed --onefile --name BertrandParametres --distpath .\dist\release --workpath .\build\BertrandParametresCmdRelease settings_main.py
+"%PYTHON%" -m PyInstaller --noconfirm --windowed --onefile --name BertrandParametres --distpath .\dist\release --workpath .\build\BertrandParametresCmdRelease --add-data "%~dp0assets\bertrand-default.png;assets" settings_main.py
 if errorlevel 1 (
     echo ERROR: BertrandParametres.exe build failed.
     exit /b 1

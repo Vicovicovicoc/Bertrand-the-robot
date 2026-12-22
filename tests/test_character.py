@@ -119,7 +119,9 @@ class CharacterWidgetTests(unittest.TestCase):
             character.set_expression(expression)
             sprites.append(character.render_sprite())
             character.close()
-        self.assertEqual(len({sprite.cacheKey() for sprite in sprites}), 3)
+        self.assertNotEqual(sprites[0], sprites[1])
+        self.assertNotEqual(sprites[1], sprites[2])
+        self.assertNotEqual(sprites[0], sprites[2])
 
     def test_motion_and_orientation_use_separate_character_poses(self) -> None:
         character = CharacterWidget()
@@ -170,15 +172,39 @@ class CharacterWidgetTests(unittest.TestCase):
         character.resize(120, 120)
 
         self.assertEqual(character.appearance.accessory, "antenna")
-        self.assertEqual(
-            character.render_sprite().pixelColor(15, 1).name(),
-            character.appearance.eye_color,
+        self.assertTrue(character._uses_reference_sprite())
+        self.assertIsNotNone(character._reference_sprite)
+        sprite_pixels = character.render_sprite()
+        self.assertGreater(
+            sum(
+                sprite_pixels.pixelColor(x, y).alpha() > 0
+                for y in range(character.GRID_SIZE)
+                for x in range(character.GRID_SIZE)
+            ),
+            700,
         )
         collision = character.collision_geometry()
         sprite = character.sprite_geometry()
-        self.assertLess(collision.bottom(), sprite.bottom())
-        self.assertLess(collision.height(), sprite.height())
+        self.assertTrue(sprite.contains(collision))
         self.assertGreater(collision.height(), 0)
+        character.close()
+
+    def test_new_default_sprite_remains_visible_and_blinks(self) -> None:
+        character = CharacterWidget()
+        normal = character.render_sprite()
+
+        character.trigger_blink()
+        blink = character.render_sprite()
+
+        self.assertNotEqual(normal, blink)
+        self.assertGreater(
+            sum(
+                blink.pixelColor(x, y).alpha() > 0
+                for y in range(character.GRID_SIZE)
+                for x in range(character.GRID_SIZE)
+            ),
+            700,
+        )
         character.close()
 
     def test_pushing_and_stumbling_have_distinct_pixel_poses(self) -> None:

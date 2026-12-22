@@ -88,7 +88,6 @@ class MainWindow(QMainWindow):
         self._push_direction = (0, 0)
         self._push_remaining = 0
         self._prank_active = False
-        self._prank_hidden = False
         self._drag_offset = QPoint()
         self._last_drag_position: QPoint | None = None
         self._drag_start_position: QPoint | None = None
@@ -270,6 +269,7 @@ class MainWindow(QMainWindow):
         saved = QSettings().value("window/geometry_v2")
         if not saved or not self.restoreGeometry(saved):
             self._place_at_screen_edge()
+            self._keep_window_on_screen()
             return
 
         center = self.frameGeometry().center()
@@ -294,6 +294,34 @@ class MainWindow(QMainWindow):
         x = min(max(area.left(), self.x()), area.right() - self.width() + 1)
         y = min(max(area.top(), self.y()), area.bottom() - self.height() + 1)
         self.move(x, y)
+        self._keep_window_on_screen()
+
+    def _keep_window_on_screen(self) -> None:
+        screens = QGuiApplication.screens()
+        if not screens:
+            return
+        frame = self.frameGeometry()
+        screen = QGuiApplication.screenAt(frame.center())
+        if screen is None:
+            screen = max(
+                screens,
+                key=lambda candidate: frame.intersected(
+                    candidate.availableGeometry()
+                ).width()
+                * frame.intersected(candidate.availableGeometry()).height(),
+            )
+        area = screen.availableGeometry()
+        maximum_x = max(area.left(), area.right() - frame.width() + 1)
+        maximum_y = max(area.top(), area.bottom() - frame.height() + 1)
+        x = min(maximum_x, max(area.left(), frame.left()))
+        y = min(maximum_y, max(area.top(), frame.top()))
+        if frame.topLeft() != QPoint(x, y):
+            self.move(x, y)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._keep_window_on_screen()
+        QTimer.singleShot(0, self._keep_window_on_screen)
 
     def _configure_desktop_behaviors(self) -> None:
         if sys.platform != "win32":
@@ -557,13 +585,20 @@ class MainWindow(QMainWindow):
         now = time.monotonic()
         elapsed = now - self._physics_clock
         self._physics_clock = now
+        previous_position = self.pos()
+        self._keep_window_on_screen()
+        if self.pos() != previous_position:
+            self._sync_body_geometry_from_widget()
         if self.character.is_sleeping:
             return
         if self._body.motion == MotionState.PUSHING:
             self._refresh_debug_overlay()
             return
         previous_motion = self._body.motion
-        offset = self._sync_body_geometry_from_widget()
+        offset = self.character.mapTo(
+            self,
+            self.character.collision_geometry().topLeft(),
+        )
         was_grounded = self._body.grounded
         old_velocity_x = self._body.velocity_x
         old_velocity_y = self._body.velocity_y
@@ -578,6 +613,10 @@ class MainWindow(QMainWindow):
             ),
         )
         self._move_window_to_body(offset)
+        previous_position = self.pos()
+        self._keep_window_on_screen()
+        if self.pos() != previous_position:
+            self._sync_body_geometry_from_widget()
         self.character.set_motion(self._body.motion)
         if (
             previous_motion != self._body.motion
@@ -845,7 +884,6 @@ class MainWindow(QMainWindow):
     def _schedule_autonomy(self) -> None:
         if (
             self._settings.autonomous_enabled
-            and not self._settings.silent
             and not self.character.is_sleeping
             and not self._body.dragging
         ):
@@ -973,38 +1011,29 @@ class MainWindow(QMainWindow):
             self.character.set_expression(Expression.CURIOUS)
             self.character.look_towards(random.choice((-1, 1)))
             self._prank_timer.start(1500)
-        elif prank == PrankAction.DISAPPEAR:
-            self._prank_hidden = True
-            self.character.set_temporarily_hidden(True)
-            self._prank_timer.start(450)
+        elif prank == PrankAction.WAVE:
+            self._body.stop()
+            self._body.motion = MotionState.IDLE
+            self.character.play_wave()
+            self._prank_timer.start(1500)
 
     def _advance_prank(self) -> None:
         if not self._prank_active:
-            return
-        if self._prank_hidden:
-            self._prank_hidden = False
-            self.character.set_temporarily_hidden(False)
-            self.character.set_expression(Expression.CURIOUS)
-            self._prank_timer.start(850)
             return
         self._finish_prank()
 
     def _finish_prank(self) -> None:
         self._prank_timer.stop()
         self._prank_active = False
-        self._prank_hidden = False
-        self.character.set_temporarily_hidden(False)
         if self._body.motion == MotionState.TRIPPING and self._body.grounded:
             self._body.motion = MotionState.IDLE
         self._return_to_rest()
 
     def _cancel_prank(self) -> None:
-        if not self._prank_active and not self._prank_hidden:
+        if not self._prank_active:
             return
         self._prank_timer.stop()
         self._prank_active = False
-        self._prank_hidden = False
-        self.character.set_temporarily_hidden(False)
         self._return_to_rest()
 
     def _stop_walking(self) -> None:
@@ -1354,6 +1383,7 @@ class MainWindow(QMainWindow):
                     return True
                 if event.button() == Qt.MouseButton.LeftButton:
                     position = event.globalPosition().toPoint()
+                    self.character.grabMouse()
                     self._drag_was_grounded = self._body.grounded
                     self._drag_previous_motion = self._body.motion
                     self._body.begin_drag()
@@ -1413,6 +1443,8 @@ class MainWindow(QMainWindow):
                     QTimer.singleShot(900, self._return_to_rest)
                 self.character.set_motion(self._body.motion)
                 self._drag_was_grounded = False
+                self.character.releaseMouse()
+                QSettings().setValue("window/geometry_v2", self.saveGeometry())
                 self._schedule_autonomy()
                 event.accept()
                 return True

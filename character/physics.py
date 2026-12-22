@@ -390,6 +390,7 @@ class DesktopBody:
     ) -> None:
         left = bounds.left()
         right = bounds.right() + 1 - self.width
+        top = bounds.top()
         if screen_areas:
             body_rect = QRect(
                 round(self.x),
@@ -404,6 +405,7 @@ class DesktopBody:
                 )
                 left = nearest.left()
                 right = nearest.right() + 1 - self.width
+                top = nearest.top()
 
         if self.x < left:
             self.x = float(left)
@@ -411,6 +413,9 @@ class DesktopBody:
         elif self.x > right:
             self.x = float(right)
             self.velocity_x = min(0.0, self.velocity_x)
+        if self.y < top:
+            self.y = float(top)
+            self.velocity_y = max(0.0, self.velocity_y)
 
     @staticmethod
     def _distance_to_rect(first: QRect, second: QRect) -> int:
