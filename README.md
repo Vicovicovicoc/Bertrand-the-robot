@@ -1,8 +1,9 @@
 # Bertrand Desktop
 
-Bertrand est un compagnon de bureau Windows en pixel art. L'application reste
-locale : elle ne lit ni le contenu des fenêtres ni les frappes clavier, et
-n'envoie pas les conversations à un service distant.
+Bertrand est un compagnon de bureau en pixel art, développé pour Windows avec
+une cible macOS expérimentale. L'application reste locale : elle ne lit ni le
+contenu des fenêtres ni les frappes clavier, et n'envoie pas les conversations
+à un service distant.
 
 ## Installation
 
@@ -160,8 +161,8 @@ PyInstaller est séparé des dépendances normales. Depuis PowerShell :
 .\build_windows.cmd
 ```
 
-Les résultats sont `dist\release\Bertrand.exe` et
-`dist\release\BertrandParametres.exe`.
+Les résultats v6 sont `dist\release-v6\Bertrand.exe` et
+`dist\release-v6\BertrandParametres.exe`.
 Garde-les dans le même dossier : Bertrand ouvre ainsi l'application des
 paramètres depuis son menu clic droit. Les changements de paramètres sont
 rechargés lorsque Bertrand reprend le focus. Le moteur `llama-cpp-python` doit
@@ -170,6 +171,26 @@ rechargés lorsque Bertrand reprend le focus. Le moteur `llama-cpp-python` doit
 signale explicitement si l'exécutable sera compilé sans le moteur. Le premier
 lancement peut prendre quelques secondes pendant l'extraction temporaire des
 fichiers PyInstaller.
+
+## Préparer une version macOS
+
+PyInstaller ne peut pas produire une application macOS depuis Windows. Sur un
+Mac, avec Xcode Command Line Tools et Python 3 installés, exécute :
+
+```bash
+chmod +x build_macos.sh
+./build_macos.sh
+```
+
+Le script crée `dist/release-v6-macos/Bertrand.app` et
+`dist/release-v6-macos/BertrandParametres.app` pour l'architecture native du
+Python utilisé. Pour inclure l'IA locale avec Metal, lance-le avec
+`BERTRAND_WITH_LOCAL_AI=1`; cette compilation de llama.cpp peut nécessiter les
+outils CMake et un compilateur fournis par Xcode. Aucun modèle GGUF n'est inclus.
+Les applications produites ne sont ni signées ni notariées et doivent être
+validées sur un Mac avant distribution. Cette cible macOS est expérimentale :
+les réactions Windows, collisions de fenêtres, poussées et démarrage Windows
+restent propres à Windows.
 
 La roue CPU actuellement proposée peut utiliser des instructions que certains
 processeurs ne prennent pas en charge. Sur la machine de développement (Celeron
@@ -239,5 +260,5 @@ le panneau de saisie, l'éditeur, la mémoire limitée et le mode hors ligne.
 - `integrations/` : détection Windows de l'application active, du curseur et des rectangles de fenêtres
 - `tests/` : tests unitaires et tests Qt hors écran
 
-macOS et la communication série vers un ESP32-S3 ne sont pas développés dans
-cette version.
+La compilation macOS expérimentale est décrite ci-dessus. La communication
+série vers un ESP32-S3 n'est pas développée dans cette version.

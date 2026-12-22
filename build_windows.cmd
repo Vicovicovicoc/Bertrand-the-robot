@@ -3,6 +3,8 @@ setlocal
 cd /d "%~dp0"
 
 set "PYTHON=%~dp0.venv\Scripts\python.exe"
+set "DISTPATH=%~dp0dist\release-v6"
+set "BUILDPATH=%~dp0build\release-v6"
 if not exist "%PYTHON%" (
     echo ERROR: .venv\Scripts\python.exe is missing.
     echo Create the project environment and install requirements-build.txt first.
@@ -23,17 +25,17 @@ if errorlevel 1 (
     set "AI_ARGS=--collect-all llama_cpp"
 )
 
-"%PYTHON%" -m PyInstaller --noconfirm --windowed --onefile --name Bertrand --distpath .\dist\release --workpath .\build\BertrandCmdRelease --add-data "%~dp0assets\bertrand-default.png;assets" %AI_ARGS% main.py
+"%PYTHON%" -m PyInstaller --noconfirm --windowed --onefile --name Bertrand --distpath "%DISTPATH%" --workpath "%BUILDPATH%\Bertrand" --add-data "%~dp0assets\bertrand-default.png;assets" %AI_ARGS% main.py
 if errorlevel 1 (
     echo ERROR: Bertrand.exe build failed.
     exit /b 1
 )
 
-"%PYTHON%" -m PyInstaller --noconfirm --windowed --onefile --name BertrandParametres --distpath .\dist\release --workpath .\build\BertrandParametresCmdRelease --add-data "%~dp0assets\bertrand-default.png;assets" settings_main.py
+"%PYTHON%" -m PyInstaller --noconfirm --windowed --onefile --name BertrandParametres --distpath "%DISTPATH%" --workpath "%BUILDPATH%\BertrandParametres" --add-data "%~dp0assets\bertrand-default.png;assets" settings_main.py
 if errorlevel 1 (
     echo ERROR: BertrandParametres.exe build failed.
     exit /b 1
 )
 
-echo Executables created in dist\release.
+echo Executables created in dist\release-v6.
 exit /b 0

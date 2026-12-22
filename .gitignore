@@ -1,4 +1,5 @@
 .venv/
+.venv-macos/
 build/
 dist/
 *.spec
